@@ -5,12 +5,11 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import app.panda.tv.ui.Theme
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +26,7 @@ class KidsSettingsActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("kids", MODE_PRIVATE) }
     private val scope = MainScope()
     private lateinit var status: TextView
+    private lateinit var code: TextView
     private lateinit var address: EditText
     private lateinit var pair: LinearLayout
 
@@ -35,50 +35,61 @@ class KidsSettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(105), dp(32), dp(105), dp(32))
-        }
-        setContentView(ScrollView(this).apply { addView(page) })
-        fun row(view: View, gap: Int = 10) {
+        val page = KidsUi.page(this, "儿童答题") { finish() }
+        fun row(view: View, gap: Int = 9) {
             page.addView(view, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(gap) })
         }
-        row(Theme.label(this, "儿童答题", 24f, bold = true))
+        fun field(label: String, editor: EditText, action: LinearLayout) {
+            row(Theme.label(this, label, 13.5f, Theme.BAMBOO_400, bold = true), 15)
+            row(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
+                addView(editor, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(16) })
+                addView(action, LinearLayout.LayoutParams(dp(152), -2))
+            })
+        }
         if (pending()) {
-            row(Theme.label(this, "请先完成当前题目，再修改设置。", 16f))
-            row(Theme.pillButton(this, "返回").apply { setOnClickListener { finish() } })
+            row(Theme.label(this, "请先完成当前题目，再修改设置。", 15f, Theme.PAPER_70))
             return
         }
         val seconds = input("出题间隔（秒）", InputType.TYPE_CLASS_NUMBER).apply {
             setText(prefs.getInt("intervalSeconds", 60).toString())
             setSelectAllOnFocus(true)
         }
-        row(Theme.label(this, "累计观看多少秒后出题（最少 10 秒）", 16f), 20)
-        row(seconds)
-        val save = Theme.pillButton(this, "保存间隔", sp = 16f).apply {
+        val feedback = Theme.label(this, "按实际播放时间累计，最少 10 秒。", 13.5f, Theme.PAPER_70)
+        feedback.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        val save = Theme.pillButton(this, "保存间隔", sp = 15f).apply {
             setOnClickListener {
                 val value = seconds.text.toString().toIntOrNull()
                 if (value == null || value < 10) {
                     seconds.requestFocus()
-                    seconds.error = "请输入至少 10 秒的整数"
+                    feedback.setTextColor(Theme.CINNABAR_400)
+                    feedback.text = "请输入不小于 10 的整数。"
                 } else if (!pending()) {
                     prefs.edit().putInt("intervalSeconds", value).apply()
-                    Toast.makeText(context, "已保存，每观看 ${value} 秒出题", Toast.LENGTH_SHORT).show()
+                    feedback.setTextColor(Theme.BAMBOO_400)
+                    feedback.text = "已保存，每观看 ${value} 秒出一道题。"
                 }
             }
         }
-        row(save)
+        field("出题间隔（秒）", seconds, save)
+        row(feedback)
         val paired = !prefs.getString("token", null).isNullOrBlank()
-        row(Theme.label(this, "题库服务地址", 16f), 20)
         address = input("题库服务地址", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         address.hint = "https://…"
         address.setText(prefs.getString("baseUrl", ""))
-        row(address)
-        pair = Theme.pillButton(this, if (paired) "重新配对" else "获取配对码", sp = 16f)
+        pair = Theme.pillButton(this, if (paired) "重新配对" else "获取配对码", sp = 15f)
         pair.setOnClickListener { startPairing() }
-        row(pair)
-        status = Theme.label(this, if (paired) "已配对，使用在线题库" else "未配对，使用本地加法题", 16f,
-            Theme.BAMBOO_400, maxLines = 3)
+        field("题库服务地址", address, pair)
+        code = Theme.label(this, sp = 26f, color = Theme.PAPER_50, bold = true).apply {
+            visibility = View.GONE
+            letterSpacing = 0.08f
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        row(code, 15)
+        status = Theme.label(this, if (paired) "已配对，使用在线题库" else "未配对，使用本地加法题", 13.5f,
+            if (paired) Theme.BAMBOO_400 else Theme.PAPER_70, maxLines = 3)
         status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         row(status)
         save.requestFocus()
@@ -91,10 +102,11 @@ class KidsSettingsActivity : Activity() {
         isSingleLine = true
         setTextColor(Theme.PAPER_100)
         setHintTextColor(Theme.PAPER_70)
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(context, 16f))
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(context, 15f))
         Theme.applyTypeface(this)
-        background = Theme.focusBox(context, Theme.INK_900, Theme.INK_850, Theme.LINE_2)
-        setPadding(dp(14), dp(10), dp(14), dp(10))
+        background = Theme.focusBox(context, Theme.INK_900, Theme.INK_850, Theme.LINE_2, radiusDp = 14)
+        setPadding(dp(18), dp(12), dp(18), dp(12))
+        Theme.focusScale(this, 1.012f)
     }
 
     private fun startPairing() {
@@ -104,15 +116,17 @@ class KidsSettingsActivity : Activity() {
             KidsApi(url, "")
         } catch (e: IllegalArgumentException) {
             address.requestFocus()
-            address.error = "请输入完整的 HTTP 或 HTTPS 题库地址"
+            status.setTextColor(Theme.CINNABAR_400)
+            status.text = "请输入完整的 HTTP 或 HTTPS 题库地址。"
             return
         }
-        val cancel = Theme.pillButton(this, "取消配对", sp = 16f)
+        val cancel = Theme.pillButton(this, "取消配对", sp = 15f)
         val parent = pair.parent as LinearLayout
         parent.addView(cancel, parent.indexOfChild(pair), pair.layoutParams)
         cancel.requestFocus()
         pair.visibility = View.GONE
         address.isEnabled = false
+        status.setTextColor(Theme.PAPER_70)
         status.text = "正在获取配对码…"
         val job = scope.launch {
             try {
@@ -121,7 +135,9 @@ class KidsSettingsActivity : Activity() {
                 }
                 val path = "/device/pairings/${pairing.getString("id")}/poll"
                 val body = JSONObject().put("poll_token", pairing.getString("poll_token"))
-                status.text = "配对码  ${pairing.getString("code")}\n请在题库后台的「设备」页面输入配对码，10 分钟内有效。"
+                code.text = pairing.getString("code")
+                code.visibility = View.VISIBLE
+                status.text = "请在题库后台的「设备」页面输入上方配对码，10 分钟内有效。"
                 while (isActive) {
                     delay(3000)
                     val result = withContext(Dispatchers.IO) { api.request("POST", path, body) }
@@ -129,22 +145,29 @@ class KidsSettingsActivity : Activity() {
                     val token = result.getString("token")
                     if (result.getString("status") != "paired" || token.isBlank()) throw JSONException("Invalid pairing")
                     if (pending()) {
+                        status.setTextColor(Theme.AMBER_400)
                         status.text = "请先完成当前题目，再重新配对。"
                         return@launch
                     }
                     prefs.edit().putString("baseUrl", url).putString("token", token).apply()
-                    status.text = "配对成功，已连接在线题库。按返回键退出设置。"
+                    (pair.getChildAt(0) as TextView).text = "重新配对"
+                    status.setTextColor(Theme.BAMBOO_400)
+                    status.text = "配对成功，已连接在线题库。"
                     return@launch
                 }
             } catch (e: IOException) {
+                status.setTextColor(Theme.CINNABAR_400)
                 status.text = "配对失败，请检查题库地址和网络后重试。\n${e.message.orEmpty()}"
             } catch (e: JSONException) {
+                status.setTextColor(Theme.CINNABAR_400)
                 status.text = "配对信息不完整，请确认题库服务地址。"
             } finally {
-                parent.removeView(cancel)
+                code.visibility = View.GONE
+                val restoreFocus = cancel.hasFocus()
                 pair.visibility = View.VISIBLE
                 address.isEnabled = true
-                if (!isDestroyed && !isFinishing) pair.requestFocus()
+                if (!isDestroyed && !isFinishing && restoreFocus) pair.requestFocus()
+                parent.removeView(cancel)
             }
         }
         cancel.setOnClickListener {

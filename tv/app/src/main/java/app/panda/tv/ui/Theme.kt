@@ -134,7 +134,11 @@ object Theme {
     fun dp(ctx: Context, value: Int): Int =
         (value * unit(ctx)).roundToInt()
 
-    fun fontScale(ctx: Context): Float = (ctx as? MainActivity)?.fontSize?.scale ?: 1f
+    fun fontScale(ctx: Context): Float = when (ctx) {
+        is MainActivity -> ctx.fontSize.scale
+        is android.app.Activity -> (ctx.application as PandaTvApp).userStore.get().settings.fontSize.scale
+        else -> 1f
+    }
 
     fun textPx(ctx: Context, value: Float): Float = value * unit(ctx) * fontScale(ctx)
 

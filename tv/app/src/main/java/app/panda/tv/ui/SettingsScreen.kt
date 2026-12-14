@@ -37,26 +37,9 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var updateJob: Job? = null
-    private val m = Theme.metrics(ctx)
-    private val scroll = Theme.focusScrollView(ctx).apply {
-        isFocusable = false
-        isVerticalScrollBarEnabled = false
-        clipChildren = true
-        clipToPadding = false
-        setBackgroundColor(Theme.INK_950)
-    }
-    private val outer = FrameLayout(ctx).apply {
-        clipChildren = false
-        clipToPadding = false
-        setPadding(m.pageH, m.safeV + Theme.dp(ctx, 4), m.pageH, Theme.dp(ctx, 48))
-    }
-    private val col = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
-        clipChildren = false
-        clipToPadding = false
-        val colW = minOf(m.innerW, Theme.dp(ctx, 740))
-        layoutParams = FrameLayout.LayoutParams(colW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-    }
+    private val page = SettingsPage(ctx, Copy.SettingsCopy.TITLE) { nav.back() }
+    private val scroll = page.scroll
+    private val col = page.col
 
     private lateinit var autoNextSwitch: SwitchView
     private lateinit var skipIntroSwitch: SwitchView
@@ -69,9 +52,6 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     override val view: View get() = scroll
 
     init {
-        Theme.configureScrollView(ctx, scroll)
-        outer.addView(col)
-        scroll.addView(outer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         buildContent()
     }
 
@@ -83,21 +63,6 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     private fun buildContent() {
         val s = nav.app.userStore.get().settings
-
-        val head = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            clipChildren = false
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = Theme.dp(ctx, 6)
-            }
-        }
-        head.addView(Theme.label(ctx, Copy.SettingsCopy.TITLE, sp = 26f, color = Theme.PAPER_50, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val backBtn = Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 15, padV = 7, sp = 13.5f, quiet = true).apply {
-            setOnClickListener { nav.back() }
-        }
-        head.addView(backBtn)
-        col.addView(head)
 
         col.addView(sectionLabel("线路与账号"))
         tvBoxValueTv = Theme.label(ctx, "管理", sp = 14f, color = Theme.BAMBOO_400, bold = true)
@@ -355,5 +320,49 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         )
         row.addView(trailing)
         return row
+    }
+}
+
+internal class SettingsPage(ctx: Context, title: String, back: () -> Unit) {
+    companion object { const val WIDTH = 740 }
+    private val m = Theme.metrics(ctx)
+    val scroll = Theme.focusScrollView(ctx).apply {
+        isFocusable = false
+        isVerticalScrollBarEnabled = false
+        clipChildren = true
+        clipToPadding = false
+        setBackgroundColor(Theme.INK_950)
+    }
+    private val outer = FrameLayout(ctx).apply {
+        clipChildren = false
+        clipToPadding = false
+        setPadding(m.pageH, m.safeV + Theme.dp(ctx, 4), m.pageH, Theme.dp(ctx, 48))
+    }
+    val col = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
+        val colW = minOf(m.innerW, Theme.dp(ctx, WIDTH))
+        layoutParams = FrameLayout.LayoutParams(colW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+    }
+
+    init {
+        Theme.configureScrollView(ctx, scroll)
+        outer.addView(col)
+        scroll.addView(outer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val head = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 6)
+            }
+        }
+        head.addView(Theme.label(ctx, title, sp = 26f, color = Theme.PAPER_50, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val backBtn = Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 15, padV = 7, sp = 13.5f, quiet = true).apply {
+            setOnClickListener { back() }
+        }
+        head.addView(backBtn)
+        col.addView(head)
     }
 }
