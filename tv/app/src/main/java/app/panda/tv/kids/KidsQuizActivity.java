@@ -7,7 +7,7 @@ import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.text.Html;
+import androidx.core.text.HtmlCompat;
 import android.view.View;
 import android.widget.CheckBox;
 import android.widget.GridLayout;
@@ -115,7 +115,7 @@ public class KidsQuizActivity extends Activity {
                     }
                     try {
                         showQuestion();
-                        if (selected != null && task.optJSONObject("issue") != null) status.setText("答案不对，请再试一次");
+                        if (selected != null && task.optJSONObject("issue") != null) showNotice("答案不对，请再试一次");
                     } catch (org.json.JSONException | IllegalArgumentException e) {
                         error("题目数据有误，请检查题库");
                     }
@@ -124,17 +124,23 @@ public class KidsQuizActivity extends Activity {
                 runOnUiThread(() -> {
                     if (current != generation || isFinishing()) return;
                     busy = false;
-                    error(e.getMessage());
+                    error(e instanceof java.io.IOException ? KidsApi.userMessage((java.io.IOException) e)
+                            : "题目数据有误，请检查题库");
                 });
             }
         });
     }
 
+    private void showNotice(String text) {
+        status.setText(text);
+        status.setVisibility(View.VISIBLE);
+    }
+
     private void answer() {
-        if (!imagesReady) { status.setText("请等待图片加载完成，加载失败时请重新加载"); return; }
+        if (!imagesReady) { showNotice("请等待图片加载完成，加载失败时请重新加载"); return; }
         JSONArray selected = new JSONArray();
         for (CheckBox choice : choices) if (choice.isChecked()) selected.put(choice.getTag());
-        if (selected.length() == 0) { status.setText("请先选择答案"); return; }
+        if (selected.length() == 0) { showNotice("请先选择答案"); return; }
         request(selected);
     }
 
@@ -157,7 +163,8 @@ public class KidsQuizActivity extends Activity {
         status = KidsUi.notice(this, page, "");
         String stem = question.optString("stem");
         List<String> stemImages = new ArrayList<>();
-        KidsUi.stem(this, page, Html.fromHtml(stem, source -> { stemImages.add(source); return null; }, null), false);
+        KidsUi.stem(this, page, HtmlCompat.fromHtml(stem, HtmlCompat.FROM_HTML_MODE_COMPACT,
+                source -> { stemImages.add(source); return null; }, null), false);
         for (String source : stemImages) addImage(page, source, current);
         JSONArray options = question.getJSONArray("options");
         int columns = Math.max(1, Math.min(options.length(), 4));
@@ -193,7 +200,7 @@ public class KidsQuizActivity extends Activity {
                     drawable.setBounds(0, 0, Math.max(1, Math.round(bitmap.getWidth() * scale)),
                             Math.max(1, Math.round(bitmap.getHeight() * scale)));
                     choice.setCompoundDrawables(null, drawable, null, null);
-                    choice.setOnLongClickListener(view -> { KidsUi.preview(this, bitmap, description, choice); return true; });
+                    KidsUi.enablePreview(this, choice, bitmap, description);
                 });
             }
             if ("color".equals(type)) {
@@ -252,7 +259,7 @@ public class KidsQuizActivity extends Activity {
                     pendingImages--;
                     imageFailed = true;
                     imagesReady = false;
-                    status.setText("图片加载失败，请重新加载后答题");
+                    showNotice("图片加载失败，请重新加载后答题");
                 });
             }
         });

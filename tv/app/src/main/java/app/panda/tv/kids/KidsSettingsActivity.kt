@@ -6,7 +6,10 @@ import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -40,6 +43,22 @@ class KidsSettingsActivity : Activity() {
             page.addView(view, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(gap) })
         }
         fun field(label: String, editor: EditText, action: LinearLayout) {
+            editor.imeOptions = EditorInfo.IME_ACTION_DONE
+            editor.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId != EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false
+                val keyboard = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                keyboard.hideSoftInputFromWindow(editor.windowToken, 0)
+                action.requestFocus()
+            }
+            editor.setOnKeyListener { _, key, event ->
+                if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+                when (key) {
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> action.requestFocus()
+                    KeyEvent.KEYCODE_DPAD_UP -> editor.focusSearch(View.FOCUS_UP)?.requestFocus() == true
+                    KeyEvent.KEYCODE_DPAD_DOWN -> editor.focusSearch(View.FOCUS_DOWN)?.requestFocus() == true
+                    else -> false
+                }
+            }
             row(Theme.label(this, label, 13.5f, Theme.BAMBOO_400, bold = true), 15)
             row(LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
@@ -157,7 +176,7 @@ class KidsSettingsActivity : Activity() {
                 }
             } catch (e: IOException) {
                 status.setTextColor(Theme.CINNABAR_400)
-                status.text = "配对失败，请检查题库地址和网络后重试。\n${e.message.orEmpty()}"
+                status.text = KidsApi.userMessage(e)
             } catch (e: JSONException) {
                 status.setTextColor(Theme.CINNABAR_400)
                 status.text = "配对信息不完整，请确认题库服务地址。"

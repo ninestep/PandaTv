@@ -4,7 +4,10 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.text.SpannableStringBuilder
+import android.text.style.ImageSpan
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -34,13 +37,19 @@ internal object KidsUi {
     @JvmStatic fun notice(activity: Activity, page: LinearLayout, message: String): TextView =
         Theme.label(activity, message, 15f, Theme.AMBER_400, maxLines = 0).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            minHeight = dp(activity, 27)
+            if (message.isEmpty()) visibility = View.GONE
             page.addView(this, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
 
     @JvmStatic fun stem(activity: Activity, page: LinearLayout, text: CharSequence, local: Boolean) {
         val label = Theme.label(activity, sp = if (local) 46f else 21f, bold = true, maxLines = 0)
-        label.text = text
+        // 图片单独展示，去掉占位符并保留题干文字样式。
+        val content = SpannableStringBuilder(text)
+        for (image in content.getSpans(0, content.length, ImageSpan::class.java)) {
+            content.replace(content.getSpanStart(image), content.getSpanEnd(image), " ")
+        }
+        label.text = content.trim()
+        if (label.text.isEmpty()) return
         label.gravity = if (local) Gravity.CENTER else Gravity.START
         val gap = dp(activity, if (local) 28 else 10)
         label.setPadding(0, gap, 0, gap)
@@ -115,6 +124,24 @@ internal object KidsUi {
         page.addView(this, LinearLayout.LayoutParams(MATCH_PARENT, dp(activity, 116)).apply {
             bottomMargin = dp(activity, 6)
         })
+    }
+
+    @JvmStatic fun enablePreview(activity: Activity, choice: CheckBox, bitmap: Bitmap, description: String) {
+        choice.setOnLongClickListener {
+            preview(activity, bitmap, description, choice)
+            true
+        }
+        choice.setOnKeyListener { view, key, event ->
+            if (key != KeyEvent.KEYCODE_DPAD_CENTER && key != KeyEvent.KEYCODE_ENTER &&
+                key != KeyEvent.KEYCODE_NUMPAD_ENTER) return@setOnKeyListener false
+            // 部分遥控器直接上报长按标志，早于系统长按计时器。
+            if (event.action != KeyEvent.ACTION_DOWN || !event.isLongPress || !view.isPressed) {
+                return@setOnKeyListener false
+            }
+            view.cancelLongPress()
+            view.isPressed = false
+            view.performLongClick()
+        }
     }
 
     @JvmStatic fun preview(activity: Activity, bitmap: Bitmap, description: String, source: View) {

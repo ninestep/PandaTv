@@ -58,11 +58,11 @@ public final class KidsApi {
             payload = RequestBody.create("{}", MediaType.get("application/json"));
         try (Response response = CLIENT.newCall(requestBuilder(path).method(method, payload).build()).execute()) {
             String value = response.peekBody(MAX_JSON + 1).string();
-            if (value.length() > MAX_JSON) throw new IOException("题库响应过大");
+            if (value.length() > MAX_JSON) throw new ServiceError("题库响应过大", null);
             if (!response.isSuccessful()) throw error(response.code(), value);
             if (response.code() == 204) return new JSONObject();
             try { return new JSONObject(value); }
-            catch (org.json.JSONException e) { throw new IOException("题库返回了无效数据", e); }
+            catch (org.json.JSONException e) { throw new ServiceError("题库返回了无效数据", e); }
         }
     }
 
@@ -78,6 +78,17 @@ public final class KidsApi {
         }
     }
 
+    private static final class ServiceError extends IOException {
+        ServiceError(String message, Throwable cause) { super(message, cause); }
+    }
+
+    static String userMessage(IOException error) {
+        if (error instanceof ServiceError) return error.getMessage();
+        if (error instanceof java.io.InterruptedIOException) return "连接题库超时，请稍后重试。";
+        if (error instanceof javax.net.ssl.SSLException) return "无法建立安全连接，请检查题库证书和电视时间。";
+        return "无法连接题库，请检查网络和服务地址后重试。";
+    }
+
     private IOException error(int status, String value) {
         String detail = "题库请求失败（" + status + "）";
         try {
@@ -86,6 +97,6 @@ public final class KidsApi {
         } catch (org.json.JSONException ignored) {
             // HTTP 状态保留错误上下文，HTML 错误页不展示给用户。
         }
-        return new IOException(detail);
+        return new ServiceError(detail, null);
     }
 }
