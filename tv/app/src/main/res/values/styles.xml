@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.PandaTv" parent="Theme.PandaTvBase" />
+    <!-- 保留下层播放器的 SurfaceView，答题界面仍用实色背景遮住视频。 -->
+    <style name="Theme.PandaTv.Quiz" parent="Theme.PandaTv">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@color/ink_950</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
     <style name="Theme.PandaTvBase" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/ink_950</item>
         <item name="android:colorBackground">@color/ink_950</item>
