@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerLifecycleTest {
+    @Test fun `quiz timer ignores pauses and duplicate start and stop signals`() {
+        val clock = WatchClock()
+        clock.start(0)
+        clock.start(3000)
+        val first = clock.stop(5000)!!
+        assertNull(clock.stop(120000))
+        clock.start(150000)
+        assertEquals(10000L, first + clock.stop(155000)!!)
+    }
+
     @Test fun `a paused startup retains only its remaining active budget`() {
         val budget = PlaybackStartupBudget()
         assertEquals(15000L, budget.resume(1000L))

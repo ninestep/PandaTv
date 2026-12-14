@@ -282,6 +282,7 @@ class PlayerScreen(
     private var playingEpisode: Int? = null
     private var loadGeneration = 0L
     private var activeMediaId: String? = null
+    private val watchGate = WatchGate(ctx as android.app.Activity)
     private var screenShown = false
     private var playRequested = restored?.getBoolean("play", true) ?: true
     private var sourceStarted = false
@@ -345,6 +346,7 @@ class PlayerScreen(
     }
 
     override fun onShown() {
+        if (watchGate.requireQuiz()) return
         screenShown = true
         resetProgressWatch()
         if (overlayVisible) showOverlay()
@@ -358,6 +360,7 @@ class PlayerScreen(
     }
 
     override fun onDestroy() {
+        watchGate.stop()
         destroyed = true
         hideSourceNotice()
         loadGeneration++
@@ -846,6 +849,7 @@ class PlayerScreen(
                 if (isCurrentMedia()) handlePlaybackFailure(error)
             }
         })
+        player.addListener(watchGate)
         exoPlayer = player
         startTickLoop()
     }

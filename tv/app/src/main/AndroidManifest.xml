@@ -26,6 +26,9 @@
         android:theme="@style/Theme.PandaTv"
         android:usesCleartextTraffic="true">
 
+        <activity android:name=".kids.KidsQuizActivity" android:screenOrientation="sensorLandscape" android:exported="false" />
+        <activity android:name=".kids.KidsSettingsActivity" android:screenOrientation="sensorLandscape" android:exported="false" />
+
         <provider
             android:name=".ui.UpdateFileProvider"
             android:authorities="${applicationId}.updates"

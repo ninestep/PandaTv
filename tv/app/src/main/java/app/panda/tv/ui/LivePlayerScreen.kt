@@ -139,6 +139,7 @@ class LivePlayerScreen(
     private var lineIndex = 0
     private var playRequested = true
     private var destroyed = false
+    private val watchGate = WatchGate(ctx as android.app.Activity)
     private var screenShown = false
     private var drawerOpen = false
     private var overlayVisible = true
@@ -199,6 +200,7 @@ class LivePlayerScreen(
     }
 
     override fun onShown() {
+        if (watchGate.requireQuiz()) return
         screenShown = true
         exoPlayer?.let { player ->
             if (playRequested && activeMediaId != null) player.play()
@@ -213,6 +215,7 @@ class LivePlayerScreen(
     }
 
     override fun onDestroy() {
+        watchGate.stop()
         destroyed = true
         playbackGeneration++
         loadJob?.cancel()
@@ -386,6 +389,7 @@ class LivePlayerScreen(
                 if (isActiveLine(player)) handlePlaybackError(player, error)
             }
         })
+        player.addListener(watchGate)
         exoPlayer = player
     }
 

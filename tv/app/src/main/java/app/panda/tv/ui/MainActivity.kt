@@ -227,6 +227,16 @@ class MainActivity : Activity(), Navigator {
         app.flushAll()
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != WatchGate.REQUEST) return
+        if (resultCode == RESULT_OK) {
+            getSharedPreferences("kids", MODE_PRIVATE).edit().remove("eventId").remove("watchedMs").apply()
+        } else if (stack.lastOrNull() is PlayerScreen || stack.lastOrNull() is LivePlayerScreen) {
+            back()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         stack.lastOrNull()?.onShown()

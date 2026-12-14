@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.panda.tv.model.Json
 import app.panda.tv.net.PublicNetwork
+import com.github.catvod.Proxy
 import com.github.catvod.crawler.Spider
 import dalvik.system.DexClassLoader
 import okhttp3.Dns
@@ -186,7 +187,7 @@ internal class TvBoxSpiderRuntime(
             if (!loaded.initialized) {
                 synchronized(lock) {
                     check(loaders[PluginKey(config.pluginScope, spec)] === loaded) { "TVBox 插件授权已切换" }
-                    com.github.catvod.Proxy.setPort(lanPortProvider())
+                    Proxy.setPort(lanPortProvider())
                     if (loaded.shareCloud) loaded.context.syncCloud(cloudStore.all())
                 }
                 try {

@@ -71,11 +71,11 @@ android {
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
-        applicationId = "app.panda.tv"
+        applicationId = "app.panda.tv.kids.dev"
         minSdk = 22
         targetSdk = 34
         versionCode = (tvVersion["versionCode"] as Number).toInt()
-        versionName = tvVersion["version"] as String
+        versionName = (tvVersion["version"] as String) + "-kids.1"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
@@ -94,6 +94,9 @@ android {
     }
 
     signingConfigs {
+        getByName("debug") {
+            System.getenv("KIDS_DEBUG_KEYSTORE")?.let { storeFile = file(it) }
+        }
         create("release") {
             val store = keystoreProps.getProperty("storeFile")
             if (!store.isNullOrBlank()) {
