@@ -260,16 +260,26 @@ class SearchScreen(
                 if (!keyboardShown) openKeyboard(focusPad = false)
                 suggestJob = scope.launch {
                     delay(260L)
+                    var displayed = emptyList<String>()
+                    fun render(titles: List<String>) {
+                        if (destroyed || !keyboardShown || input.text.toString().trim() != q) return
+                        if (titles.isEmpty() || displayed == titles) return
+                        val focused = suggestions.findFocus()?.tag as? String
+                        val items = if (focused == null || focused in titles) titles else titles.dropLast(1) + focused
+                        suggestions.removeAllViews()
+                        addTerms(suggestions, "相关片名", items, columns = 2)
+                        if (focused != null) suggestions.findViewWithTag<View>(focused)?.requestFocus()
+                        else if (displayed.isEmpty()) {
+                            discoveryScroll.scrollTo(0, 0)
+                            Theme.reveal(suggestions, Theme.dp(ctx, 4))
+                        }
+                        displayed = items
+                    }
                     val titles = runCatching {
-                        if (q.matches(Regex("[a-zA-Z0-9\\s]+"))) nav.app.douban.titleHints(q)
+                        if (q.matches(Regex("[a-zA-Z0-9\\s]+"))) nav.app.douban.titleHints(q, ::render)
                         else nav.app.douban.suggest(q).map { it.title }
                     }.getOrNull() ?: return@launch
-                    if (destroyed || !keyboardShown || input.text.toString().trim() != q) return@launch
-                    if (titles.isNotEmpty()) {
-                        addTerms(suggestions, "相关片名", titles, columns = 2)
-                        discoveryScroll.scrollTo(0, 0)
-                        Theme.reveal(suggestions, Theme.dp(ctx, 4))
-                    }
+                    render(titles)
                 }
             }
         })
@@ -492,6 +502,7 @@ class SearchScreen(
             for ((column, term) in group.withIndex()) {
                 val index = rowIndex * columns + column
                 val button = LinearLayout(ctx).apply {
+                    tag = term
                     gravity = Gravity.CENTER_VERTICAL
                     isFocusable = true
                     isFocusableInTouchMode = true

@@ -7,12 +7,15 @@ import app.panda.tv.data.HttpReply
 import app.panda.tv.data.MetadataFetcher
 import app.panda.tv.data.TitleSearchIndex
 import app.panda.tv.model.Json
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLDecoder
 
@@ -21,6 +24,63 @@ class TitleSearchTest {
         .first { it.exists() }.readText(Charsets.UTF_8)
 
     private val index by lazy { TitleSearchIndex(asset("search-initials.json"), asset("search-titles.tsv")) }
+
+    private fun onlineHints(vararg titles: String) = HttpReply(200, Json.stringify(mapOf(
+        "code" to "A00000", "data" to titles.map { mapOf("name" to it) },
+    )))
+
+    @Test
+    fun `direct ynhqq search resolves an online title missing from the bundled index`() = runBlocking {
+        val fetcher = MetadataFetcher { url, _ ->
+            val uri = URI(url)
+            if (uri.host == "suggest.video.iqiyi.com") {
+                assertTrue(uri.rawQuery.lowercase().split('&').contains("key=ynhqq"))
+                return@MetadataFetcher onlineHints("依娜和恰恰", "依娜和恰恰 第3季", "依娜和恰恰 英语启蒙")
+            }
+            val query = uri.rawQuery.split('&').first { it.startsWith("q=") }.substringAfter('=')
+            val term = URLDecoder.decode(query, "UTF-8")
+            assertTrue(term in setOf("ynhqq", "依娜和恰恰"))
+            val items = if (term == "依娜和恰恰") {
+                listOf(mapOf("id" to "12345678", "type" to "tv", "title" to "依娜和恰恰"))
+            } else emptyList()
+            HttpReply(200, Json.stringify(mapOf("total" to items.size, "items" to items)))
+        }
+        val data = DoubanDataSource(fetcher = fetcher, titleIndex = {
+            TitleSearchIndex(asset("search-initials.json"), "# Panda title index v1\n# fixture\n")
+        })
+        assertEquals(listOf("db-12345678"), data.search("ynhqq").map { it.id })
+    }
+
+    @Test
+    fun `local hints arrive before the online response and merged results prefer unique online titles`() = runBlocking {
+        val local = CompletableDeferred<List<String>>()
+        val fetcher = MetadataFetcher { url, _ ->
+            assertEquals("suggest.video.iqiyi.com", URI(url).host)
+            local.await()
+            onlineHints("熊出没", "熊出没之神奇宝物", "熊出没")
+        }
+        val data = DoubanDataSource(fetcher = fetcher, titleIndex = { index })
+        val titles = withTimeout(5000) { data.titleHints("XCM") { local.complete(it) } }
+        assertTrue(local.isCompleted)
+        assertTrue(local.await().contains("熊出没"))
+        assertEquals(listOf("熊出没", "熊出没之神奇宝物"), titles.take(2))
+        assertTrue(titles.contains(local.await().first { it != "熊出没" }))
+        assertEquals(titles.distinct(), titles)
+        assertTrue(titles.size <= 20)
+    }
+
+    @Test
+    fun `suggestion timeout keeps local title hints`() = runBlocking {
+        val fetcher = MetadataFetcher { url, _ ->
+            assertEquals("suggest.video.iqiyi.com", URI(url).host)
+            throw SocketTimeoutException()
+        }
+        val data = DoubanDataSource(fetcher = fetcher, titleIndex = { index })
+        var local = emptyList<String>()
+        val titles = data.titleHints("LBXX") { local = it }
+        assertTrue(local.contains("蜡笔小新"))
+        assertEquals(local, titles)
+    }
 
     @Test
     fun `initial matching and query vocabulary match desktop golden cases`() {
@@ -50,6 +110,7 @@ class TitleSearchTest {
     @Test
     fun `LBXX searches real Chinese titles without a prepopulated metadata cache`() = runBlocking {
         val fetcher = MetadataFetcher { url, _ ->
+            if (URI(url).host == "suggest.video.iqiyi.com") return@MetadataFetcher onlineHints()
             val q = URI(url).rawQuery.split('&').associate {
                 val pair = it.split('=', limit = 2)
                 pair[0] to URLDecoder.decode(pair[1], "UTF-8")
@@ -68,6 +129,7 @@ class TitleSearchTest {
     @Test
     fun `initial queries reject unrelated raw matches and keep English search`() = runBlocking {
         val fetcher = MetadataFetcher { url, _ ->
+            if (URI(url).host == "suggest.video.iqiyi.com") return@MetadataFetcher onlineHints()
             val q = URI(url).rawQuery.split('&').associate {
                 val pair = it.split('=', limit = 2)
                 pair[0] to URLDecoder.decode(pair[1], "UTF-8")
@@ -92,6 +154,7 @@ class TitleSearchTest {
         val requested = ArrayList<String>()
         val fetcher = MetadataFetcher { url, _ ->
             val uri = URI(url)
+            if (uri.host == "suggest.video.iqiyi.com") return@MetadataFetcher onlineHints()
             requested.add(uri.path)
             val q = uri.rawQuery?.split('&')?.associate {
                 val pair = it.split('=', limit = 2)
@@ -119,6 +182,7 @@ class TitleSearchTest {
     fun `an empty raw initials response cannot hide a failed Chinese query`() = runBlocking {
         val fetcher = MetadataFetcher { url, _ ->
             val uri = URI(url)
+            if (uri.host == "suggest.video.iqiyi.com") return@MetadataFetcher onlineHints()
             val query = uri.rawQuery?.split('&')?.associate {
                 val pair = it.split('=', limit = 2)
                 pair[0] to URLDecoder.decode(pair[1], "UTF-8")

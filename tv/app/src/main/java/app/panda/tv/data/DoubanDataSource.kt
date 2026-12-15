@@ -52,6 +52,8 @@ class DoubanDataSource(
     private val onWarning: (DataWarning) -> Unit = {},
 ) {
     private val http = DoubanHttp(fetcher = fetcher)
+    private val hintHttp = DoubanHttp(fetcher = fetcher, timeoutMs = 2000, retries = 0, maxConcurrent = 2,
+        maxEntries = 32, maxBytes = 1024 * 1024)
     private val fallbackHttp = DoubanHttp(fetcher = fetcher, intervalMs = 1000L, burst = 1, maxConcurrent = 2, maxEntries = 64, maxBytes = 2 * 1024 * 1024)
     private val store = MetadataStore(cacheDir, ::warn)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -1026,19 +1028,34 @@ class DoubanDataSource(
 
     private suspend fun searchTitlesRows(q: String, suggestions: Boolean): List<Normalized> = withContext(Dispatchers.IO) {
         val count = if (suggestions) 20 else 50
-        if (TitleSearchIndex.initialQuery(q) == null) return@withContext searchRows(q, if (suggestions) 8 else count, !suggestions)
+        val initials = TitleSearchIndex.initialQuery(q) ?: return@withContext searchRows(q, if (suggestions) 8 else count, !suggestions)
         val vocabulary = try { searchTitles } catch (e: Exception) { diagnostic("search:initials", e); null }
         if (vocabulary == null) return@withContext searchRows(q, if (suggestions) 8 else count, !suggestions)
         fun score(value: Normalized): Double = (listOfNotNull(value.item.title, value.item.originalTitle) + value.aliases.orEmpty()).minOf { vocabulary.score(it, q) }
         val saved = store.values().map { Normalized(it.item, it.kind, it.totalEpisodes, it.tags, it.aliases) }.filter { score(it).isFinite() }
-        val terms = vocabulary.terms(q, if (suggestions) 4 else 6)
-        onSearchDiagnostic("initials vocabulary=${vocabulary.size} candidates=${terms.size}")
+        val online = if (suggestions) null else async { onlineTitles(initials) }
+        val local = vocabulary.terms(q, if (suggestions) 4 else 6)
+        val terms = local.take(4).toMutableList()
         val responses = supervisorScope {
-            (listOf(q) + terms).map { term -> async {
+            fun lookup(term: String) = async {
                 try { Result.success(searchRows(term, count, !suggestions)) }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (e: Exception) { Result.failure<List<Normalized>>(e) }
-            } }.map { it.await() }
+            }
+            val requests = (listOf(q) + terms).map { lookup(it) }.toMutableList()
+            // 保留原有六个扩展词的请求上限，优先补充首字母匹配的在线片名。
+            val extra = online?.await().orEmpty().filter { title ->
+                title.any { it.code in 0x3400..0x9FFF } && vocabulary.score(title, initials).isFinite()
+            }
+            for (term in extra + local.drop(4)) {
+                if (terms.size >= 6) break
+                // 主片名已能检索各季，避免为同一片名的每条联想重复翻页。
+                if (terms.any { term.startsWith(it) }) continue
+                terms.add(term)
+                requests.add(lookup(term))
+            }
+            onSearchDiagnostic("initials vocabulary=${vocabulary.size} candidates=${terms.size}")
+            requests.map { it.await() }
         }
         val values = responses.flatMap { response -> response.getOrNull().orEmpty().filter { terms.isEmpty() || score(it).isFinite() } }
         onSearchDiagnostic("results returned=${values.size}")
@@ -1065,9 +1082,29 @@ class DoubanDataSource(
         return keep(searchTitlesRows(q, true).take(8))
     }
 
-    suspend fun titleHints(query: String): List<String> = withContext(Dispatchers.IO) {
+    private suspend fun onlineTitles(initials: String): List<String> = try {
+        hintHttp.json("https://suggest.video.iqiyi.com/?if=mobile&key=$initials", SEARCH_TTL, { reply ->
+            if (Json.row(reply)["code"] != "A00000") throw DataError(DataErrorCode.UPSTREAM, "Title suggestions unavailable")
+            Normalize.requiredArray(reply, "data").mapNotNull { row ->
+                Json.text(Json.row(row)["name"])?.takeIf { it.length <= 100 && it.none(Char::isISOControl) }
+            }.distinct().take(HINT_LIMIT)
+        }, emptyTtlMs = 1000L)
+    } catch (error: DataError) {
+        diagnostic("search:iqiyi", error)
+        emptyList()
+    }
+
+    suspend fun titleHints(query: String, onLocal: (List<String>) -> Unit = {}): List<String> = coroutineScope {
         if (query.length > 100) throw DataError(DataErrorCode.INVALID_INPUT, "Invalid search query")
-        if (TitleSearchIndex.initialQuery(query) == null) emptyList() else searchTitles?.hints(query).orEmpty()
+        val initials = TitleSearchIndex.initialQuery(query) ?: return@coroutineScope emptyList()
+        val online = async(Dispatchers.IO) { onlineTitles(initials) }
+        val local = withContext(Dispatchers.IO) {
+            try { searchTitles?.hints(initials, HINT_LIMIT).orEmpty() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { diagnostic("search:initials", e); emptyList() }
+        }
+        if (local.isNotEmpty()) onLocal(local)
+        (online.await() + local).distinct().take(HINT_LIMIT)
     }
 
     suspend fun hotSearches(): List<String> = coroutineScope {
@@ -1085,6 +1122,7 @@ class DoubanDataSource(
         private const val LIST_TTL = 10 * 60_000L
         private const val DETAIL_TTL = 24 * 60 * 60_000L
         private const val SEARCH_TTL = 2 * 60_000L
+        private const val HINT_LIMIT = 20
         private const val HOT_TTL = 15 * 60_000L
         private const val PAGE_SIZE = 30
         private const val PAGE_TARGET = 18

@@ -291,6 +291,6 @@ class DoubanHttp(
 
     companion object {
         private const val MAX_BODY = 8 * 1024 * 1024
-        private val ALLOWED_HOSTS = setOf("m.douban.com", "movie.douban.com", "www.douban.com", "top.baidu.com")
+        private val ALLOWED_HOSTS = setOf("m.douban.com", "movie.douban.com", "www.douban.com", "top.baidu.com", "suggest.video.iqiyi.com")
     }
 }
