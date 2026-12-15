@@ -9,6 +9,7 @@ import android.view.View
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import app.panda.tv.ui.Theme
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,6 +31,7 @@ internal class RecallInput(private val length: Int, private val deadline: Long) 
     }
 
     fun ids() = selected.map { it.first }
+    val complete get() = selected.size == length
 }
 
 internal class RecitationPage(private val activity: Activity) {
@@ -142,17 +144,36 @@ internal class RecitationPage(private val activity: Activity) {
             tile
         }
         val row = KidsUi.row(activity, page)
-        val delete = KidsUi.action(activity, row, "删除上一格", true) {
-            input.delete(SystemClock.elapsedRealtime())
-            body.text = input.fill(stem)
+        val delete = Theme.pillButton(activity, "删除上一格", sp = 15f).apply {
+            id = View.generateViewId()
+            enableMixedInput()
+            setOnClickListener {
+                input.delete(SystemClock.elapsedRealtime())
+                body.text = input.fill(stem)
+            }
         }
-        delete.enableMixedInput()
+        row.addView(delete)
+        fun submitAnswer() {
+            if (timer == null || activity.isFinishing || activity.isDestroyed) return
+            timer?.cancel()
+            timer = null
+            submit.send(JSONArray(input.ids()))
+        }
+        val confirm = KidsUi.action(activity, row, "确认答案", true) {
+            if (input.complete) submitAnswer()
+            else Toast.makeText(activity, "请先填完所有空格", Toast.LENGTH_SHORT).show()
+        }
+        confirm.enableMixedInput()
+        delete.nextFocusRightId = confirm.id
+        confirm.nextFocusLeftId = delete.id
         delete.nextFocusUpId = tiles[tiles.size - columns].id
+        confirm.nextFocusUpId = tiles.last().id
         tiles.forEachIndexed { i, tile ->
             tile.nextFocusLeftId = tiles[if (i % columns == 0) i else i - 1].id
             tile.nextFocusRightId = tiles[if (i % columns == columns - 1) i else i + 1].id
             if (i >= columns) tile.nextFocusUpId = tiles[i - columns].id
-            tile.nextFocusDownId = tiles.getOrNull(i + columns)?.id ?: delete.id
+            tile.nextFocusDownId = tiles.getOrNull(i + columns)?.id
+                ?: if (i % columns < columns / 2) delete.id else confirm.id
         }
         tiles.first().requestFocus()
         timer = object : CountDownTimer(remaining, 1000) {
@@ -160,9 +181,7 @@ internal class RecitationPage(private val activity: Activity) {
                 clock.text = "${(ms + 999) / 1000} 秒后自动判题 · 同一格可重复选"
             }
 
-            override fun onFinish() {
-                if (!activity.isFinishing && !activity.isDestroyed) submit.send(JSONArray(input.ids()))
-            }
+            override fun onFinish() = submitAnswer()
         }.apply { onTick(remaining) }
         timer?.start()
         return notice
