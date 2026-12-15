@@ -32,6 +32,7 @@ public class KidsQuizActivity extends Activity {
     private boolean busy, imagesReady;
     private boolean imageFailed;
     private int generation, pendingImages;
+    private final RecitationPage recitation = new RecitationPage(this);
 
     private KidsApi api;
     private String event;
@@ -47,7 +48,13 @@ public class KidsQuizActivity extends Activity {
         refresh();
     }
 
+    @Override protected void onStop() {
+        recitation.stopSpeech();
+        super.onStop();
+    }
+
     @Override protected void onDestroy() {
+        recitation.close();
         generation++;
         worker.shutdownNow();
         super.onDestroy();
@@ -78,7 +85,7 @@ public class KidsQuizActivity extends Activity {
 
     private void refresh() {
         if (api == null) { demo(false); return; }
-        request(null);
+        request(null, false);
     }
 
     private void error(String message) {
@@ -86,15 +93,19 @@ public class KidsQuizActivity extends Activity {
         KidsUi.error(this, message, this::refresh);
     }
 
-    private void request(JSONArray selected) {
+    private void request(JSONArray selected, boolean beginRecall) {
         if (busy) return;
         busy = true;
+        recitation.cancel();
         int current = ++generation;
         KidsUi.loading(this, selected == null ? "正在获取题目…" : "正在提交答案…");
         worker.execute(() -> {
             try {
                 JSONObject next;
-                if (selected == null) {
+                if (beginRecall) {
+                    JSONObject body = new JSONObject().put("issue_id", task.getJSONObject("issue").getString("id"));
+                    next = api.request("POST", "device/tasks/" + task.getString("id") + "/recall", body);
+                } else if (selected == null) {
                     next = api.request("POST", "device/tasks",
                             new JSONObject().put("event_id", event).put("reselect_on_wrong", true));
                     if ("pending".equals(next.optString("status")) && next.optJSONObject("issue") == null)
@@ -115,7 +126,7 @@ public class KidsQuizActivity extends Activity {
                     }
                     try {
                         showQuestion();
-                        if (selected != null && task.optJSONObject("issue") != null) showNotice("答案不对，请再试一次");
+                        if (selected != null && task.optJSONObject("issue") != null) showNotice("未答对，请再试一次");
                     } catch (org.json.JSONException | IllegalArgumentException e) {
                         error("题目数据有误，请检查题库");
                     }
@@ -141,7 +152,7 @@ public class KidsQuizActivity extends Activity {
         JSONArray selected = new JSONArray();
         for (CheckBox choice : choices) if (choice.isChecked()) selected.put(choice.getTag());
         if (selected.length() == 0) { showNotice("请先选择答案"); return; }
-        request(selected);
+        request(selected, false);
     }
 
     private void showQuestion() throws org.json.JSONException {
@@ -157,6 +168,11 @@ public class KidsQuizActivity extends Activity {
         String title = multiple ? "多选题，请选出所有正确选项" : "单选题，请选择一个选项";
         if (question == null) {
             error(task.optString("message", "暂无可用题目，请在网页后台选择或补充题库"));
+            return;
+        }
+        String kind = question.getString("kind");
+        if ("english".equals(kind) || "poem".equals(kind)) {
+            status = recitation.show(issue, () -> request(null, true), ids -> request(ids, false));
             return;
         }
         LinearLayout page = KidsUi.question(this, title);
