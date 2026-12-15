@@ -3,6 +3,9 @@ name: Build packages
 on:
   workflow_call:
     inputs:
+      kids-release:
+        type: boolean
+        default: false
       release-tag:
         description: Expected desktop version tag; empty for CI builds
         type: string
@@ -58,6 +61,9 @@ on:
 permissions:
   contents: read
 
+env:
+  KIDS_BUILD_NUMBER: ${{ inputs.kids-release && github.run_number || '' }}
+
 jobs:
   check:
     if: inputs.run-desktop || inputs.run-android || inputs.run-ios
@@ -89,12 +95,16 @@ jobs:
         if: inputs.run-android || inputs.run-ios
         run: |
           npx playwright install --with-deps chromium webkit
-          npm run test:e2e:mobile -- --workers=2
+          if [[ -n "$KIDS_BUILD_NUMBER" ]]; then
+            npm run test:e2e:mobile -- --workers=2 --grep Kids
+          else
+            npm run test:e2e:mobile -- --workers=2
+          fi
       - run: npm test
       - run: npm run test:release
 
   legacy-webkit:
-    if: inputs.run-ios
+    if: inputs.run-ios && !inputs.kids-release
     name: Legacy WebKit startup and phone / iPad layout
     runs-on: windows-2025
     timeout-minutes: 15

@@ -128,7 +128,24 @@ export function checksums(directory, values) {
   return lines;
 }
 
+export function kidsVersions(versions, number) {
+  const run = Number(number);
+  if (!Number.isSafeInteger(run) || run < 1 || run > 2_000_000_000) throw new Error('Invalid Kids build number');
+  const next = structuredClone(versions);
+  for (const platform of ['android', 'ios']) {
+    next[platform].version = versions[platform].version.replace(/\d+$/, patch => String(Number(patch) + run));
+  }
+  next.tv.versionCode += run;
+  next.android.versionCode += run;
+  next.ios.buildNumber += run;
+  return next;
+}
+
 function main(command) {
+  if (command === 'prepare' && process.env.GITHUB_ACTIONS && process.env.KIDS_BUILD_NUMBER) {
+    const versions = kidsVersions(readVersions(root), process.env.KIDS_BUILD_NUMBER);
+    writeFileSync(join(root, 'versions.json'), JSON.stringify(versions, null, 2) + '\n');
+  }
   if (command === 'prepare') syncVersions(root);
   const values = metadata(root, process.env.PANDA_RELEASE_TAG || '');
   const output = join(root, '.tmp/ci-dist');

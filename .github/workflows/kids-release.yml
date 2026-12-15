@@ -1,0 +1,92 @@
+name: PandaTV Kids Release
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    if: github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/build.yml
+    with:
+      kids-release: true
+      run-desktop: false
+      run-tv: true
+      run-android: true
+      run-ios: true
+      ios-test-mode: unit
+
+  publish:
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: '{tv-dist,android-dist,Panda-iOS-unsigned}'
+          path: packages
+      - name: 签名并核对儿童版包名和证书
+        env:
+          KEY_DATA: ${{ secrets.KIDS_KEYSTORE_BASE64 }}
+          KEY_PASS: ${{ secrets.KIDS_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/kids.jks"
+          trap 'rm -f "$key"' EXIT
+          printf %s "${KEY_DATA:?}" | base64 --decode > "$key"
+          unset KEY_DATA
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          mkdir dist
+          sign() {
+            local apk="$1" id="$2" platform="$3" info version out
+            info=$("$tools/aapt" dump badging "$apk")
+            grep -Fq "package: name='$id' " <<< "$info"
+            version=$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" <<< "$info")
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-kids\.[0-9]+)?$ ]]
+            out="dist/PandaTV-Kids-$platform-$version.apk"
+            "$tools/apksigner" sign --ks "$key" --ks-pass env:KEY_PASS --key-pass env:KEY_PASS --ks-key-alias androiddebugkey --v4-signing-enabled false --out "$out" "$apk"
+            "$tools/apksigner" verify --verbose --print-certs "$out" > "$RUNNER_TEMP/$platform.verify"
+            grep -F 'certificate SHA-256 digest: 6142dfd72cf20595f1effb874845a2735a8d30d77c6ec6757ed100724cb2812e' "$RUNNER_TEMP/$platform.verify"
+            grep -F 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/$platform.verify"
+            if [[ "$platform" == TV ]]; then
+              grep -F 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/$platform.verify"
+            fi
+          }
+          sign packages/tv-dist/Panda-TV-*-unsigned.apk app.panda.tv.kids.dev TV
+          sign packages/android-dist/Panda-Android-*-unsigned.apk app.panda.mobile.kids Android
+      - name: 校验通用 IPA 并生成校验文件
+        run: |
+          set -euo pipefail
+          cd packages/Panda-iOS-unsigned
+          ipa=(Panda-iOS-*-unsigned.ipa)
+          [[ ${#ipa[@]} == 1 ]]
+          sha256sum -c "$ipa.sha256"
+          unzip -tq "$ipa"
+          mv "$ipa" "../../dist/PandaTV-Kids-${ipa#Panda-}"
+          cd ../../dist
+          sha256sum *.apk *.ipa > SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq 3
+      - name: 发布三个安装包
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="kids-build-$GITHUB_RUN_NUMBER"
+          if gh release view "$tag" --json isDraft --jq .isDraft | grep -qx true; then
+            test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "PandaTV Kids #$GITHUB_RUN_NUMBER" \
+              --notes "TV APK 适用于 Android 电视和盒子。Android APK 适用于手机和平板。iOS IPA 适用于 iPhone 和 iPad，需自行签名。两个 APK 沿用儿童版测试签名。" dist/*
+          fi
+          test "$(gh release view "$tag" --json assets --jq '[.assets[] | select(.state == "uploaded" and .size > 0)] | length')" = 4
+          gh release edit "$tag" --draft=false

@@ -21,6 +21,14 @@
 
 朗读优先使用题库已有录音。没有录音时，取得合成任务的设备将题目原文发送给微软 Edge 在线语音服务，开始播放后在后台把 MP3 上传到题库。后续设备可复用。合成失败时尝试本机语音及题库临时朗读，这两种音频不会上传。
 
+## GitHub 自动发布
+
+合并或直接推送到 `master` 时，`PandaTV Kids Release` 会构建 TV APK、Android 手机和平板通用 APK、iPhone 和 iPad 通用未签名 IPA。也可在 Actions 中选择 `master` 手动运行。PR 只执行检查，不发布。
+
+工作流以 `versions.json` 为基准，将运行序号加到移动端补丁版本、两个 Android 版本号和 iOS 构建号上，TV 的 `kids.14` 后缀也按同一序号递增。版本变化只发生在构建目录。发布标签为 `kids-build-序号`，重跑同一次任务沿用原编号。下载后可用 `shasum -a 256 -c SHA256SUMS.txt` 核对安装包。
+
+签名步骤使用仓库 Actions Secrets 中的 `KIDS_KEYSTORE_BASE64` 和 `KIDS_KEYSTORE_PASSWORD`。两个 APK 共用已有儿童版签名，发布前校验包名、证书指纹和签名方案。更新签名或变更工作流编号前需核对旧版覆盖升级条件。
+
 ## 开发验证
 
 使用 Node.js 24，在仓库根目录执行 `npm ci`、`npm run typecheck`、`npm test`、`npm run build:mobile`。移动端自动化测试使用 Playwright 的 Chromium 和 WebKit，执行 `npm run test:e2e:mobile -- --grep Kids`。测试使用实际编译的页面和本地视频，在题库网络和原生存储边界提供测试数据。

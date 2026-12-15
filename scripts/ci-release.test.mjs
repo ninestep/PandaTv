@@ -5,8 +5,24 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createPackage } from '@electron/asar';
-import { metadata, propertyValue, prepareSigning, cleanSigning, packageNames, checksums } from './ci-release.mjs';
+import { kidsVersions, metadata, propertyValue, prepareSigning, cleanSigning, packageNames, checksums } from './ci-release.mjs';
 import { changedTargets } from './changed-targets.mjs';
+
+test('Kids builds advance install versions consistently without changing desktop or source metadata', () => {
+  const base = JSON.parse(readFileSync('versions.json', 'utf8'));
+  const first = kidsVersions(base, '1');
+  const second = kidsVersions(base, '2');
+  assert.deepEqual(first.desktop, base.desktop);
+  assert.deepEqual(first, kidsVersions(base, '1'));
+  for (const platform of ['tv', 'android']) {
+    assert.equal(first[platform].versionCode, base[platform].versionCode + 1);
+    assert.equal(second[platform].versionCode, first[platform].versionCode + 1);
+  }
+  assert.equal(second.ios.buildNumber, base.ios.buildNumber + 2);
+  assert.notEqual(first.ios.version, second.ios.version);
+  assert.notEqual(first.android.version, second.android.version);
+  assert.throws(() => kidsVersions(base, '0'));
+});
 
 test('CI and release classification rebuild consumers of shared files', () => {
   const all = { desktop: true, tv: true, android: true, ios: true };
