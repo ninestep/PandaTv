@@ -13,6 +13,35 @@ import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
 class SourceIdentityTest {
+    @Test fun `detail lists each matching source once and respects its missing episodes when playing`() = runBlocking {
+        val rules = admissionRules(listOf("full", "partial", "empty"))
+        val fetch = CatalogueFetcher { url, _ ->
+            val key = java.net.URI(url).host.substringBefore('.')
+            val episodes = when (key) {
+                "full" -> listOf(1, 2, 3, 4)
+                "partial" -> listOf(2, 3)
+                else -> emptyList()
+            }
+            val row = mapOf("vod_id" to 1, "vod_name" to admissionSerial.title, "vod_year" to "2023",
+                "type_name" to "电视剧", "vod_play_from" to "mp4",
+                "vod_play_url" to episodes.joinToString("#") { "第${it}集\$https://$key.media.example.org/$it.mp4" })
+            Json.stringify(mapOf("pagecount" to 1, "list" to listOf(row, row)))
+        }
+        val media = object : MediaFetcher {
+            override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = error("Unexpected manifest")
+            override suspend fun open(url: String, headers: Map<String, String>) = admissionResponse(url).first
+        }
+        val service = PlaybackService({ rules }, WarmMediaCache(), fetch, mediaFetcher = media)
+        val entries = service.episodeCataloguesFor(admissionSerial, complete = true)
+        assertEquals(listOf(null, "full", "partial"), entries.map { it.source?.key })
+        assertEquals(listOf(2, 3), Rules.playableEpisodes(entries.last().availability.applyTo(admissionSerial)))
+        val missing = runCatching { service.prepareItem(admissionSerial, 1, sourceKey = "partial") }
+        assertEquals(app.panda.tv.model.Copy.Extra.NO_EPISODE, missing.exceptionOrNull()?.message)
+        val partial = service.prepareItem(admissionSerial, 2, sourceKey = "partial")
+        assertEquals("partial", service.resolve(partial, 2, from = "partial").sourceKey)
+        assertEquals(4, service.knownAvailability(admissionSerial.id)?.episodes)
+    }
+
     private val item = MediaItem("db-26647087", "三体", MediaType.TV, emptyList(), year = 2023, region = "中国大陆")
     @Test fun `a stored positional issue keeps its media and time after the next day's catalogue arrives`() = runBlocking {
         val rules = admissionRules(listOf("a"))

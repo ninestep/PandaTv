@@ -77,12 +77,14 @@ class PlayerScreen(
     initialItem: MediaItem,
     initialEpisode: Int,
     restored: android.os.Bundle? = null,
+    private var catalogueSource: String? = null,
 ) : Screen(ctx, nav) {
     override fun saveRoute() = super.saveRoute().apply {
         putString("page", "player")
         putString("id", itemId)
         putInt("episode", episode)
         putString("episodeKey", mediaItem?.episodeKey(episode))
+        putString("sourceKey", catalogueSource)
         putBoolean("play", playRequested)
         if (playingEpisode == episode && startedPlayback) exoPlayer?.let { putDouble("position", it.currentPosition / 1000.0) }
     }
@@ -326,7 +328,7 @@ class PlayerScreen(
     init {
         buildLayout()
         buildPlayer()
-        loadAndStart(retry = false, fromSource = null)
+        loadAndStart(retry = false, fromSource = catalogueSource)
     }
 
     override fun onHidden() {
@@ -979,6 +981,7 @@ class PlayerScreen(
                 startedPlayback = false
                 recoveryProgressFromMs = null
                 playbackData = resolved
+                if (catalogueSource != resolved.sourceKey) catalogueSource = null
                 val prefix = "$itemId:${resolved.sourceKey}:"
                 manualIntro = chapterPrefs.getFloat(prefix + "intro", 0f).takeIf { it > 0 }?.toDouble()
                 manualOutroLength = chapterPrefs.getFloat(prefix + "outro", 0f).takeIf { it > 0 }?.toDouble()
@@ -1000,7 +1003,7 @@ class PlayerScreen(
                 launch {
                     for (complete in listOf(false, true)) {
                         val srcs = runCatching { playbackService.sources(item, targetEpisode, hints, complete) }.getOrNull()
-                        val available = if (complete) runCatching { playbackService.availability(item, hints, true) }.getOrNull() else null
+                        val available = if (complete && catalogueSource == null) runCatching { playbackService.availability(item, hints, true) }.getOrNull() else null
                         coroutineContext.ensureActive()
                         if (destroyed || generation != loadGeneration) return@launch
                         val oldSources = playSources

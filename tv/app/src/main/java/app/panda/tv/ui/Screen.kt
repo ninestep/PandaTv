@@ -26,7 +26,7 @@ interface Navigator {
     fun openCloudDrives()
     fun openDetail(id: String)
     fun openPerson(id: String, nameHint: String? = null, photoHint: String? = null)
-    fun openPlayer(id: String, episode: Int? = null, episodeKey: String? = null)
+    fun openPlayer(id: String, episode: Int? = null, episodeKey: String? = null, sourceKey: String? = null)
     fun openLive()
     fun openLivePlayer(channelId: String? = null)
     fun back()

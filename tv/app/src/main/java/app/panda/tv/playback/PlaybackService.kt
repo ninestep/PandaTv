@@ -76,6 +76,8 @@ data class Line(
     }
 }
 
+data class EpisodeCatalogue(val source: SourceOption?, val availability: Availability)
+
 data class WorkHints(
     val single: Boolean? = null,
     val aliases: List<String>? = null,
@@ -770,14 +772,20 @@ class PlaybackService(
         return value
     }
 
-    private fun preferLocked(work: String, source: String) {
-        if (!preferred.containsKey(work) && preferred.size >= 256) {
+    fun clearSourcePreference(work: String) = synchronized(lock) {
+        manualIntents.remove(work)
+        winners.remove(work)
+        preferLocked(work, null)
+    }
+
+    private fun preferLocked(work: String, source: String?) {
+        if (source != null && !preferred.containsKey(work) && preferred.size >= 256) {
             val old = preferred.keys.first()
             preferred.remove(old)
             preferenceRevisions[old] = ++revisionClock
             forgetPreparedLocked(old)
         }
-        preferred[work] = source
+        if (source == null) preferred.remove(work) else preferred[work] = source
         preferenceRevisions[work] = ++revisionClock
         trimRevisionsLocked()
         forgetPreparedLocked(work)
@@ -785,8 +793,20 @@ class PlaybackService(
         while (iterator.hasNext()) if (iterator.next().startsWith("$work:")) iterator.remove()
     }
 
-    suspend fun prepareItem(item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), resume: Boolean = false, episodeKey: String? = null): MediaItem {
+    suspend fun prepareItem(
+        item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), resume: Boolean = false,
+        episodeKey: String? = null, sourceKey: String? = null,
+    ): MediaItem {
         require(episode in 1..10000) { Copy.Extra.INVALID_INPUT }
+        if (sourceKey != null) {
+            val matches = candidates(item, hints, complete = true).items.filter { it.source.key == sourceKey }
+            val prepared = catalogue(item, hints, matches).applyTo(item)
+            val target = Rules.episodeToPlay(prepared, episode, episodeKey)
+            val matchesRequest = if (episodeKey == null) target == episode else prepared.episodeKey(target) == episodeKey
+            if (!resume && !matchesRequest) throw IllegalStateException(Copy.Extra.NO_EPISODE)
+            attempts(prepared, target, hints, complete = true, from = sourceKey)
+            return prepared
+        }
         var prepared = availability(item, hints).applyTo(item)
         fun carriesRequestedEpisode(value: MediaItem) = if (episodeKey != null) {
             value.episodeKeys?.contains(episodeKey) == true
@@ -806,18 +826,30 @@ class PlaybackService(
     suspend fun availability(item: MediaItem, hints: WorkHints = WorkHints(), complete: Boolean = false): Availability =
         availability(item, hints, candidates(item, hints, complete))
 
+    suspend fun episodeCataloguesFor(
+        item: MediaItem, hints: WorkHints = WorkHints(), complete: Boolean = false,
+    ): List<EpisodeCatalogue> = withContext(Dispatchers.Default) {
+        val search = candidates(item, hints, complete)
+        val combined = availability(item, hints, search)
+        // 按站点汇总整部作品，不能用某一集的可播放线路代替。
+        val sources = search.items.groupBy { it.source.key }.map { (key, matches) ->
+            val name = matches.first().source.name.ifBlank { key.substringAfterLast(':') }
+            EpisodeCatalogue(SourceOption(key, name), catalogue(item, hints, matches))
+        }
+        listOf(EpisodeCatalogue(null, combined)) + sources
+    }
+
     private fun referenceCatalogue(candidates: List<Candidate>): Line? {
         val verified = candidates.filter { !it.weak }
         return PlaybackMatchers.referenceLine((verified.ifEmpty { candidates }).flatMap { it.lines })
     }
 
-    private fun availability(item: MediaItem, hints: WorkHints, search: CandidateSearch): Availability {
+    private fun catalogue(item: MediaItem, hints: WorkHints, candidates: List<Candidate>): Availability {
         val single = hints.single ?: (item.type == MediaType.MOVIE)
-        val candidates = search.items
         val line = referenceCatalogue(candidates)
             ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
         val plan = PlaybackMatchers.numbering(line)
-        val result = if (single || (plan.numeric && plan.count <= 1)) Availability()
+        return if (single || (plan.numeric && plan.count <= 1)) Availability()
         else if (plan.numeric) {
             val numbers = candidates.flatMap { it.lines }.map(PlaybackMatchers::numbering)
                 .filter { it.numeric }.flatMap { it.byNumber.keys }.toSortedSet()
@@ -826,6 +858,10 @@ class PlaybackService(
             Availability(episodes = plan.count.takeIf { it > 1 }, episodeTitles = if (plan.titled) line.episodes.map { it.title } else null,
                 episodeKeys = line.positionalKeys)
         }
+    }
+
+    private fun availability(item: MediaItem, hints: WorkHints, search: CandidateSearch): Availability {
+        val result = catalogue(item, hints, search.items)
         synchronized(lock) {
             if (episodeCatalogues.size >= 512 && !episodeCatalogues.containsKey(item.id)) {
                 episodeCatalogues.keys.firstOrNull()?.let { episodeCatalogues.remove(it) }

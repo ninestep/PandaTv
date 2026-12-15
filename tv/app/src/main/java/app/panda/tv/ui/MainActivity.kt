@@ -198,7 +198,7 @@ class MainActivity : Activity(), Navigator {
                 key == "tvbox" -> openTvBoxConfig()
                 key == "cloud" -> openCloudDrives()
                 key == "player" -> {
-                    openPlayer(route.getString("id") ?: break, route.getInt("episode", 1), route.getString("episodeKey"), route)
+                    openPlayer(route.getString("id") ?: break, route.getInt("episode", 1), route.getString("episodeKey"), route.getString("sourceKey"), route)
                     break
                 }
                 key == "liveplayer" -> {
@@ -629,9 +629,10 @@ class MainActivity : Activity(), Navigator {
         pushScreen(PersonScreen(this, this, id, nameHint, photoHint))
     }
 
-    override fun openPlayer(id: String, episode: Int?, episodeKey: String?) = openPlayer(id, episode, episodeKey, null)
+    override fun openPlayer(id: String, episode: Int?, episodeKey: String?, sourceKey: String?) =
+        openPlayer(id, episode, episodeKey, sourceKey, null)
 
-    private fun openPlayer(id: String, episode: Int?, episodeKey: String?, restored: Bundle?) {
+    private fun openPlayer(id: String, episode: Int?, episodeKey: String?, sourceKey: String?, restored: Bundle?) {
         if (app.userStore.recovery().needed) { openRecovery(); return }
         val targetRequest = Triple(id, episode, episodeKey)
         if (playerCheckTarget == targetRequest) return
@@ -664,13 +665,14 @@ class MainActivity : Activity(), Navigator {
                 val preferred = episode ?: history?.episode?.coerceIn(1, 10000) ?: 1
                 val key = if (episode == null) history?.episodeKey else episodeKey
                 val resume = episode == null || restored != null
-                val item = app.playback.prepareItem(metadata, preferred, app.douban.workHints(id), resume = resume, episodeKey = key)
+                val item = app.playback.prepareItem(metadata, preferred, app.douban.workHints(id),
+                    resume = resume, episodeKey = key, sourceKey = sourceKey)
                 val target = if (resume || key != null) Rules.episodeToPlay(item, preferred, key) else preferred
                 coroutineContext.ensureActive()
                 if (generation != playerCheckGeneration || stack.lastOrNull() !== origin) return@launch
                 clearPlayerCheck()
                 val playerState = restored?.takeIf { if (key != null) item.episodeKey(target) == key else target == preferred && item.episodeKey(target) == null }
-                pushScreen(PlayerScreen(this@MainActivity, this@MainActivity, item, target, playerState).apply { pendingFocus = playerState?.getString("focus") })
+                pushScreen(PlayerScreen(this@MainActivity, this@MainActivity, item, target, playerState, sourceKey).apply { pendingFocus = playerState?.getString("focus") })
             } catch (timeout: TimeoutCancellationException) {
                 if (generation == playerCheckGeneration) toast(Copy.Extra.TIMEOUT)
             } catch (cancelled: CancellationException) {

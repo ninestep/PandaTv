@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -22,6 +23,7 @@ import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
+import app.panda.tv.playback.EpisodeCatalogue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +36,8 @@ import kotlinx.coroutines.launch
 
 class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: android.os.Bundle? = null) : Screen(ctx, nav) {
     private var synopsisExpanded = saved?.getBoolean("expanded") ?: false
+    private var selectedSourceKey = saved?.getString("episodeSource")
+    private var catalogues = emptyList<EpisodeCatalogue>()
     private var restoreScrollY = saved?.getInt("scrollY")
     private var detailScroll: android.widget.ScrollView? = null
 
@@ -42,6 +46,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         putString("id", this@DetailScreen.id)
         putInt("scrollY", restoreScrollY ?: detailScroll?.scrollY ?: 0)
         putBoolean("expanded", synopsisExpanded)
+        putString("episodeSource", selectedSourceKey)
     }
 
     override fun onRouteFocusRestored() {
@@ -177,15 +182,15 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
             try {
                 val hints = nav.app.douban.workHints(item.id)
                 for (complete in listOf(false, true)) {
-                    val avail = nav.app.playback.availability(item, hints, complete)
+                    val options = nav.app.playback.episodeCataloguesFor(item, hints, complete)
                     coroutineContext.ensureActive()
                     if (destroyed || detailItem?.id != item.id) return@launch
-                    if (complete && availability == avail) continue
-                    availability = avail
-                    val merged = avail.applyTo(detailItem ?: item)
-                    detailItem = merged
-                    refreshStateViews(merged)
-                    renderEpisodes(merged)
+                    // 早到的片源可能不含上次选中的站点，等完整结果再决定是否回到自动。
+                    val selected = options.firstOrNull { it.source?.key == selectedSourceKey }
+                    if (!complete && selected == null) continue
+                    if (complete && options == catalogues && availability != null) continue
+                    catalogues = options
+                    showCatalogue(selected ?: options.first())
                     if (container.isShown && container.findFocus() == null) playBtn?.requestFocus()
                 }
             } catch (cancelled: CancellationException) {
@@ -391,7 +396,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                 rightMargin = Theme.dp(ctx, 14)
             }
             setOnClickListener {
-                nav.openPlayer(item.id)
+                nav.openPlayer(item.id, sourceKey = selectedSourceKey)
             }
         }
         pBtn.tag = "detail-play"
@@ -469,18 +474,78 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         metaTv?.text = Rules.metaParts(item, region = true, genres = 3).joinToString(" · ")
     }
 
-    private fun renderEpisodes(item: MediaItem) {
+    private fun showCatalogue(catalogue: EpisodeCatalogue, keepHeader: Boolean = false) {
+        val item = catalogue.availability.applyTo(detailItem ?: return)
+        selectedSourceKey = catalogue.source?.key
+        availability = catalogue.availability
+        detailItem = item
+        refreshStateViews(item)
+        renderEpisodes(item, keepHeader)
+    }
+
+    private fun sourceHeader(focusedTag: String?): View {
+        val row = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 3), Theme.dp(ctx, 6), Theme.dp(ctx, 3))
+        }
+        val scroll = HorizontalScrollView(ctx).apply {
+            isFocusable = false
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        }
+        for (catalogue in catalogues) {
+            val source = catalogue.source
+            val count = catalogue.availability.episodeNumbers?.size ?: catalogue.availability.episodes ?: 1
+            val title = if (source == null) "自动" else "${source.name}  ${count}集"
+            val pill = Theme.pillButton(ctx, title, padH = 14, padV = 6, sp = 13f, maxTextWidthDp = 240)
+            pill.tag = "detail-source:${source?.key.orEmpty()}"
+            Theme.setPillSelected(pill, source?.key == selectedSourceKey)
+            pill.setOnClickListener {
+                if (source == null) nav.app.playback.clearSourcePreference(id)
+                if (source?.key == selectedSourceKey) return@setOnClickListener
+                for (index in 0 until row.childCount) {
+                    val button = row.getChildAt(index) as LinearLayout
+                    Theme.setPillSelected(button, button === pill)
+                }
+                showCatalogue(catalogue, keepHeader = true)
+            }
+            row.addView(pill, LinearLayout.LayoutParams(-2, -2).apply {
+                if (row.childCount > 0) leftMargin = Theme.dp(ctx, 10)
+            })
+            if (pill.tag == focusedTag || (focusedTag == null && pill.isSelected)) {
+                scroll.post {
+                    if (!scroll.isShown) return@post
+                    scroll.scrollTo((pill.left - Theme.dp(ctx, 6)).coerceAtLeast(0), 0)
+                    if (focusedTag != null) pill.requestFocus()
+                }
+            }
+        }
+        return LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(m.pageH, 0, m.pageH, Theme.dp(ctx, 4))
+            addView(Theme.sectionHeader(ctx, Copy.Detail.EPISODES, 0, 0), LinearLayout.LayoutParams(-2, -2))
+            addView(scroll, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = Theme.dp(ctx, 12) })
+        }
+    }
+
+    private fun renderEpisodes(item: MediaItem, keepHeader: Boolean) {
         val sec = episodeSection ?: return
-        val count = item.episodes ?: 0
-        if (count <= 1) {
+        val count = item.episodes ?: 1
+        if (count <= 1 && catalogues.size <= 1) {
             sec.visibility = View.GONE
             return
         }
         val focusedEpisode = sec.findFocus()?.tag as? Int ?: pendingFocus?.toIntOrNull()
         val focusedRange = sec.findFocus()?.tag as? app.panda.tv.model.EpisodeRange
-        sec.removeAllViews()
         sec.visibility = View.VISIBLE
-        sec.addView(Theme.sectionHeader(ctx, Copy.Detail.EPISODES, m.pageH, Theme.dp(ctx, 8)))
+        if (keepHeader) {
+            sec.removeViews(1, sec.childCount - 1)
+        } else {
+            val focusedTag = (sec.findFocus()?.tag as? String)?.takeIf { it.startsWith("detail-source:") }
+            sec.removeAllViews()
+            sec.addView(sourceHeader(focusedTag))
+        }
 
         val currentEp = nav.app.userStore.get().history.firstOrNull { it.id == item.id }?.let { Rules.episodeToPlay(item, it.episode, it.episodeKey) }
         val ranges = Rules.episodeRanges(count, item.episodeNumbers)
@@ -489,7 +554,9 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         val epGrid = Theme.horizontalGrid(ctx).apply {
             setItemSpacing(Theme.dp(ctx, 12))
         }
-        val epAdapter = EpisodeAdapter(item, currentEp) { ep -> nav.openPlayer(item.id, ep, item.episodeKey(ep)) }
+        val epAdapter = EpisodeAdapter(item, currentEp) { ep ->
+            nav.openPlayer(item.id, ep, item.episodeKey(ep), sourceKey = selectedSourceKey)
+        }
         epGrid.adapter = epAdapter
 
         if (ranges.size > 1) {
