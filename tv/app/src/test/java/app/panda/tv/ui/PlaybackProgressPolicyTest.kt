@@ -6,6 +6,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackProgressPolicyTest {
+    @Test fun oneInterruptionHasOneDurationAndResetsSmoothPlayback() {
+        val sample = PlaybackContinuity()
+        assertFalse(sample.advancing(1000))
+        assertTrue(sample.advancing(16000))
+        assertFalse(sample.advancing(17000))
+        sample.stall(18000)
+        sample.stall(19000)
+        assertEquals(1125L, sample.finishStall(19125))
+        assertEquals(0L, sample.finishStall(20000))
+        assertFalse(sample.advancing(21000))
+        sample.stall(22000)
+        sample.reset()
+        assertEquals(0L, sample.finishStall(90000))
+        assertFalse(sample.advancing(90000))
+    }
+
     @Test
     fun lowBufferDoesNotInterruptAnAdvancingOrOnlySource() {
         assertFalse(PlaybackProgressPolicy.needsBufferRecovery("low-buffer", false, true, 6000, 5.0))

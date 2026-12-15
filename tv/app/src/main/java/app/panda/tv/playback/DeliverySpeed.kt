@@ -1,6 +1,8 @@
 package app.panda.tv.playback
 
-data class DeliveryScore(val picture: Double, val margin: Double? = null)
+data class DeliveryScore(val picture: Double, val margin: Double? = null) {
+    val sustainable get() = margin != null && margin >= DeliverySpeed.PLAYBACK_HEADROOM
+}
 data class SourceOrderScore(val behind: Boolean, val previous: Boolean, val winner: Boolean)
 
 object DeliverySpeed {
@@ -14,7 +16,7 @@ object DeliverySpeed {
 
     private fun tier(score: DeliveryScore): Int = when {
         score.margin == null -> 1
-        score.margin >= PLAYBACK_HEADROOM -> 2
+        score.sustainable -> 2
         else -> 0
     }
 

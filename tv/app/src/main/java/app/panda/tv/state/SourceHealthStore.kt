@@ -25,6 +25,7 @@ data class SourceHealthGlobalView(
     val failure: FailureCounts,
     val playSeconds: Double,
     val stallSeconds: Double,
+    val stallCount: Int,
     val startupMedian: Double?,
     val shownQuality: Quality?,
     val lastFailureKind: FailureKind?,
@@ -143,6 +144,25 @@ class SourceHealthStore(
         stats.stallSeconds += max(0.0, stallSeconds)
     }
 
+    fun recordRebuffer(source: String, work: String, durationMs: Long) = synchronized(lock) {
+        if (durationMs <= 0) return@synchronized
+        val at = clock()
+        val entry = ensureGlobal(source, at)
+        val draft = entry.copy(
+            stallCount = entry.stallCount + 1,
+            stallSeconds = entry.stallSeconds + durationMs / 1000.0,
+            scoredAt = at,
+        )
+        replaceGlobal(draft.copy(score = HealthRules.scoreOf(withLive(draft), at, cfg)))
+        // 短暂缓冲不触发故障冷却，只降低这部作品对该源的偏好。
+        val index = works.indexOfFirst { it.workId == work && it.sourceKey == source }
+        if (index >= 0) {
+            val current = works[index]
+            val delta = current.scoreDelta.coerceAtMost(cfg.workDeltaMax) - WORK_STEP
+            works[index] = current.copy(scoreDelta = delta.coerceAtLeast(-1.0))
+        }
+    }
+
     fun observeDuration(work: String, episode: Int, source: String, seconds: Double) = synchronized(lock) {
         if (!seconds.isFinite() || seconds <= 0.0) return
         if (durations.lastOrNull { it.work == work && it.episode == episode && it.source == source }?.seconds == seconds) return
@@ -174,6 +194,7 @@ class SourceHealthStore(
                 failure = entry.failure,
                 playSeconds = active.playSeconds,
                 stallSeconds = active.stallSeconds,
+                stallCount = active.stallCount,
                 startupMedian = entry.startupMedian,
                 shownQuality = entry.shownQuality,
                 lastFailureKind = entry.lastFailureKind,
@@ -352,6 +373,7 @@ class SourceHealthStore(
         "startupWorst" to entry.startupWorst,
         "playSeconds" to entry.playSeconds,
         "stallSeconds" to entry.stallSeconds,
+        "stallCount" to entry.stallCount,
         "shownQuality" to entry.shownQuality?.label,
         "lastSuccessAt" to entry.lastSuccessAt,
         "lastFailureAt" to entry.lastFailureAt,
@@ -393,6 +415,7 @@ class SourceHealthStore(
             startupWorst = positiveOrNull(row["startupWorst"]),
             playSeconds = max(0.0, (row["playSeconds"] as? Number)?.toDouble() ?: 0.0),
             stallSeconds = max(0.0, (row["stallSeconds"] as? Number)?.toDouble() ?: 0.0),
+            stallCount = nonNegativeInt(row, "stallCount", 0),
             shownQuality = Quality.fromWire(Json.text(row["shownQuality"])),
             lastSuccessAt = timeOrNull(row["lastSuccessAt"]),
             lastFailureAt = timeOrNull(row["lastFailureAt"]),

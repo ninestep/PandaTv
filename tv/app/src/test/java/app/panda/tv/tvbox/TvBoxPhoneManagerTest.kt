@@ -2,6 +2,7 @@ package app.panda.tv.tvbox
 
 import app.panda.tv.model.Copy
 import app.panda.tv.model.Json
+import app.panda.tv.net.PublicResponse
 import app.panda.tv.playback.CatalogueFetcher
 import app.panda.tv.playback.MediaFetcher
 import app.panda.tv.playback.PlaybackService
@@ -81,7 +82,7 @@ class TvBoxPhoneManagerTest {
     }
 
     @Test
-    fun `phone switches replace cached playback and preserve enabled route precedence`() = runBlocking {
+    fun `phone switches replace cached playback and enabled routes race a slow built-in stream`() = runBlocking {
         val routeFile = File(tempFolder.root, "routes.json")
         val routes = TvBoxStore(routeFile)
         val first = routes.upsertRoute("第一条", "https://first.example.org/tvbox.json", activate = false)
@@ -90,6 +91,8 @@ class TvBoxPhoneManagerTest {
         val blockDefault = AtomicBoolean()
         val defaultStarted = CompletableDeferred<Unit>()
         val finishDefault = CompletableDeferred<Unit>()
+        val builtInProbeStarted = CompletableDeferred<Unit>()
+        val releaseBuiltInProbe = CompletableDeferred<Unit>()
         val firstUnavailable = AtomicBoolean()
         val custom = object : CustomRouteResolver {
             override fun hasActiveRoute() = routes.get().enabledRoutes().isNotEmpty()
@@ -107,8 +110,20 @@ class TvBoxPhoneManagerTest {
         val catalogue = admissionCatalogue()
         val media = object : MediaFetcher {
             override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = error("Unexpected playlist")
-            override suspend fun open(url: String, headers: Map<String, String>) =
-                if (firstUnavailable.get() && URI(url).host == "first.example.org") error("Source unavailable") else admissionResponse(url).first
+            override suspend fun open(url: String, headers: Map<String, String>): PublicResponse {
+                when (URI(url).host) {
+                    "builtin.media.example.org" -> {
+                        builtInProbeStarted.complete(Unit)
+                        releaseBuiltInProbe.await()
+                        error("Built-in stream unavailable")
+                    }
+                    "first.example.org" -> {
+                        builtInProbeStarted.await()
+                        if (firstUnavailable.get()) error("Source unavailable")
+                    }
+                }
+                return admissionResponse(url).first
+            }
         }
         val playback = PlaybackService(
             { admissionRules(listOf("builtin")) }, WarmMediaCache(),
@@ -120,7 +135,7 @@ class TvBoxPhoneManagerTest {
                 }
                 catalogue.getJson(url, timeout)
             },
-            searchGraceMs = 20L, mediaFetcher = media, customRoutes = custom,
+            searchGraceMs = 20L, betterPictureMs = 50L, mediaFetcher = media, customRoutes = custom,
         )
         val unsubscribe = routes.subscribe { playback.invalidateCaches() }
         val server = TvBoxLanServer(
@@ -141,8 +156,13 @@ class TvBoxPhoneManagerTest {
 
             assertEquals(400, phone.request("/api/route/enabled", """{"id":123,"enabled":false}""").first)
             setEnabled(first.id, true)
-            setEnabled(second.id, true)
-            assertEquals("builtin", picked())
+            // 两边的剧集都已返回。自定义源要在内置源尚未完成测速时就能胜出。
+            assertEquals(setOf("builtin", firstKey), playback.sources(admissionMovie, 1, complete = true).list.map { it.key }.toSet())
+            try {
+                assertEquals(firstKey, picked())
+            } finally {
+                releaseBuiltInProbe.complete(Unit)
+            }
             val before = builtInRequests.get()
 
             setEnabled(builtin, false)
@@ -150,9 +170,13 @@ class TvBoxPhoneManagerTest {
             assertEquals(firstKey, playback.resolve(resumed, 1).sourceKey)
             assertEquals(before, builtInRequests.get())
 
+            setEnabled(second.id, true)
+            setEnabled(first.id, false)
+            assertEquals(secondKey, picked())
+            setEnabled(first.id, true)
             setEnabled(builtin, true)
-            assertEquals(listOf(first.id, second.id, null), TvBoxStore(routeFile).get().enabledRouteOrder)
-            assertEquals(firstKey, picked())
+            assertEquals(listOf(second.id, first.id, null), TvBoxStore(routeFile).get().enabledRouteOrder)
+            assertTrue(picked() in setOf(firstKey, secondKey))
 
             firstUnavailable.set(true)
             playback.invalidateCaches()

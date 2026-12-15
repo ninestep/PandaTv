@@ -51,6 +51,7 @@ data class HealthEntry(
     val decayVersion: String,
     val cooldownUntil: Long?,
     val lastAlignmentDegrade: String?,
+    val stallCount: Int = 0,
 )
 
 data class HealthWeights(
@@ -81,7 +82,8 @@ object HealthRules {
         val decay = 0.5.pow(ageDays / cfg.halfLifeDays)
         val availability = (entry.success + 1).toDouble() /
             (entry.success + entry.failure.total() + 2).toDouble()
-        val stability = 1.0 - clamp01(entry.stallSeconds / max(entry.playSeconds, cfg.playFloorSec))
+        // 每次中断额外计一秒评分成本，让频繁短卡顿也影响排序。实际缓冲时长单独保存。
+        val stability = 1.0 - clamp01((entry.stallSeconds + entry.stallCount) / max(entry.playSeconds, cfg.playFloorSec))
         val speed = entry.startupMedian?.let { 1.0 - clamp01(it / cfg.slowStartupSec) } ?: 0.5
         val quality = entry.shownQuality?.let { it.rank / 4.0 } ?: 0.5
         val raw = clamp01(

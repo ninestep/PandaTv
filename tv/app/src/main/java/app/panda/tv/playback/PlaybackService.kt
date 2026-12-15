@@ -24,6 +24,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -704,6 +705,7 @@ class PlaybackService(
     private val manualIntents = HashMap<String, Long>()
     private val selectionIntents = LinkedHashMap<String, SelectionIntent>(64, 0.75f, true)
     private var revisionClock = 0L
+    private val smoothSources = LinkedHashMap<String, String>(64, 0.75f, true)
     private val winners = LinkedHashMap<String, String>(64, 0.75f, true)
     private val episodeCatalogues = LinkedHashMap<String, Availability>(128, 0.75f, true)
     private val behind = HashMap<String, Long>()
@@ -729,6 +731,7 @@ class PlaybackService(
             manualIntents.clear()
             selectionIntents.clear()
             winners.clear()
+            smoothSources.clear()
             episodeCatalogues.clear()
             behind.clear()
         }
@@ -772,7 +775,23 @@ class PlaybackService(
         return value
     }
 
+    fun markSmooth(work: String, source: String) = synchronized(lock) {
+        smoothSources[work] = source
+        if (smoothSources.size > 256) smoothSources.remove(smoothSources.keys.first())
+    }
+
+    fun recordRebuffer(work: String, source: String, durationMs: Long) {
+        health?.recordRebuffer(source, work, durationMs)
+        synchronized(lock) {
+            setBack(work, source)
+            if (smoothSources[work] == source) smoothSources.remove(work)
+            if (winners[work] == source) winners.remove(work)
+            preferLocked(work, preferred[work]?.takeUnless { it == source })
+        }
+    }
+
     fun clearSourcePreference(work: String) = synchronized(lock) {
+        smoothSources.remove(work)
         manualIntents.remove(work)
         winners.remove(work)
         preferLocked(work, null)
@@ -799,12 +818,15 @@ class PlaybackService(
     ): MediaItem {
         require(episode in 1..10000) { Copy.Extra.INVALID_INPUT }
         if (sourceKey != null) {
-            val matches = candidates(item, hints, complete = true).items.filter { it.source.key == sourceKey }
+            val early = candidates(item, hints, complete = false).items.filter { it.source.key == sourceKey }
+            val matches = early.ifEmpty {
+                candidates(item, hints, complete = true).items.filter { it.source.key == sourceKey }
+            }
             val prepared = catalogue(item, hints, matches).applyTo(item)
             val target = Rules.episodeToPlay(prepared, episode, episodeKey)
             val matchesRequest = if (episodeKey == null) target == episode else prepared.episodeKey(target) == episodeKey
             if (!resume && !matchesRequest) throw IllegalStateException(Copy.Extra.NO_EPISODE)
-            attempts(prepared, target, hints, complete = true, from = sourceKey)
+            attempts(prepared, target, hints, from = sourceKey)
             return prepared
         }
         var prepared = availability(item, hints).applyTo(item)
@@ -1053,10 +1075,11 @@ class PlaybackService(
             if (retryFailureKind != null) health?.recordFailure(previous, retryFailureKind, item.id, episode)
         }
         val now = System.currentTimeMillis()
-        val rawAttempts = attempts(item, episode, hints, complete = from != null, from = from)
+        val rawAttempts = attempts(item, episode, hints, from = from)
         val excluded = if (retry && from == null && !userRetry) failedCandidates else emptySet()
         val recovering = excluded.isNotEmpty()
-        val winner = synchronized(lock) { winners[item.id] }
+        val smooth = synchronized(lock) { smoothSources[item.id] }.takeUnless { retry }
+        val winner = smooth ?: synchronized(lock) { winners[item.id] }
         val ranks = rawAttempts.associateWith {
             health?.rankFor(it.source.key, item.id, now) ?: HealthVerdict(false, 0.5)
         }
@@ -1078,11 +1101,11 @@ class PlaybackService(
         val asked = from ?: if (retry) null else synchronized(lock) { preferred[item.id] }
         val own = if (asked != null) sorted.filter { it.source.key == asked } else emptyList()
         val rest = if (from != null) emptyList() else ordered.filter { a -> own.none { it === a } }
-        val routeOrder = customRoutes?.enabledRouteOrder()
-        fun inRouteOrder(list: List<Attempt>): List<List<Attempt>> {
-            if (routeOrder == null) return listOf(list)
-            val groups = list.groupBy { routeIdOf(it.source.key) }
-            return routeOrder.mapNotNull(groups::get)
+        // 每条线路先取一个候选，避免同一站点的多个地址占满首批测速名额。
+        fun mixed(list: List<Attempt>): List<Attempt> {
+            val routes = mutableSetOf<String?>()
+            val (heads, others) = list.partition { routes.add(routeIdOf(it.source.key)) }
+            return heads + others
         }
 
         val failed = HashMap<Attempt, Throwable>()
@@ -1149,7 +1172,11 @@ class PlaybackService(
             fun settleNow() {
                 val best = synchronized(cLock) {
                     if (over || held.isEmpty()) return
-                    held.reduce { a, b -> if (DeliverySpeed.compare(b.third, a.third) > 0) b else a }
+                    val bestDelivery = held.reduce { a, b -> if (DeliverySpeed.compare(b.third, a.third) > 0) b else a }
+                    held.firstOrNull {
+                        it.first.source.key == smooth && (it.third.sustainable ||
+                            (it.third.margin == null && !bestDelivery.third.sustainable))
+                    } ?: bestDelivery
                 }
                 win(best.first, best.second)
             }
@@ -1224,7 +1251,11 @@ class PlaybackService(
                 if (margin != null && margin < DeliverySpeed.PLAYBACK_HEADROOM) setBack(item.id, entry.attempt.source.key)
                 else synchronized(lock) { behind.remove(behindKey(item.id, entry.attempt.source.key)) }
                 val value = worth(reached.shown)
-                if (value >= enough && margin != null && margin >= DeliverySpeed.PLAYBACK_HEADROOM) {
+                val stable = DeliveryScore(value, margin).sustainable
+                val waitingForSmooth = synchronized(cLock) {
+                    smooth != null && live.any { it !== entry && it.attempt.source.key == smooth }
+                }
+                if (stable && (entry.attempt.source.key == smooth || (value >= enough && !waitingForSmooth))) {
                     win(entry.attempt, reached.playback)
                     return
                 }
@@ -1347,7 +1378,7 @@ class PlaybackService(
         }
 
         fun eligible(attempt: Attempt) = attempt.source.key == from || health?.rankFor(attempt.source.key, item.id)?.cooled != true
-        for (group in listOf(own).filter { it.isNotEmpty() } + inRouteOrder(rest) + inRouteOrder(lastChance)) {
+        for (group in listOf(own, mixed(rest), mixed(lastChance))) {
             val list = group.filter(::eligible)
             if (list.isNotEmpty()) {
                 try {
@@ -1358,13 +1389,14 @@ class PlaybackService(
                 }
             }
         }
-        val allAttempts = attempts(item, episode, hints, complete = true, from = from)
+        // 指定站点返回的是该站点的整份选集，等待其他站点不会补充它的地址。
+        val allAttempts = if (from != null) rawAttempts else attempts(item, episode, hints, complete = true)
         val tried = failed.keys.mapTo(HashSet()) { it.candidateId }
         val (healthy, cooled) = allAttempts.filter {
             it.candidateId !in excluded && it.candidateId !in tried
         }.partition(::eligible)
         val groups = if (userRetry || recovering) listOf(healthy, cooled) else listOf(healthy)
-        for (group in groups.flatMap(::inRouteOrder)) {
+        for (group in groups.map(::mixed)) {
             if (group.isEmpty()) continue
             try { return contest(group) }
             catch (cancelled: CancellationException) { throw cancelled }
@@ -1409,38 +1441,35 @@ class PlaybackService(
         cancellation: MediaRequestCancellation,
     ): Reached = withTimeout(REACH_MS) {
         if (cancellation.cancelled) throw CancellationException("请求已取消")
-        val episode = attempt.target
-        val source = attempt.source
+        var episode = attempt.target
+        var source = attempt.source
         val rules = attempt.defaultRules ?: SourceRules.EMPTY
         if (episode.tvBoxSiteKey != null && customRoutes != null) {
-            return@withTimeout withTimeout(15_000L) {
+            val result = withTimeout(15_000L) {
                 val cfg = customRoutes.loadActiveConfig() ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
                 val site = cfg.sites.firstOrNull { it.key == episode.tvBoxSiteKey }
                     ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
-                val result = withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     customRoutes.play(site, episode.tvBoxPlayFlag.orEmpty(), episode.tvBoxRawId ?: episode.url)
                 }
-                val resolvedUrl = result.url.trim()
-                val public = runCatching { PublicNetwork.validatePublicUrl(resolvedUrl) }.isSuccess
-                val localProxy = if (public) false else runCatching {
-                    val uri = URI(resolvedUrl)
-                    uri.scheme == "http" && uri.host == "127.0.0.1" && uri.path == "/proxy" && uri.port > 0
-                }.getOrDefault(false)
-                check(public || localProxy) { "自定义线路未返回有效播放地址" }
-                Reached(
-                    Playback(
-                        url = resolvedUrl,
-                        format = result.format.takeIf { it in setOf("hls", "mp4") } ?: PlaybackMatchers.tvBoxStreamFormat(resolvedUrl, episode.tvBoxPlayFlag),
-                        sourceKey = source.key,
-                        headers = result.headers,
-                        publicMedia = public,
-                        mediaHeaderAddress = resolvedUrl,
-                    ),
-                    CompletableDeferred(Unit),
-                    shown = null,
-                    received = { 1L },
+            }
+            val url = result.url.trim()
+            val format = result.format.takeIf { it in setOf("hls", "mp4") }
+                ?: PlaybackMatchers.tvBoxStreamFormat(url, episode.tvBoxPlayFlag)
+            if (runCatching { PublicNetwork.validatePublicUrl(url) }.isFailure) {
+                val uri = URI(url)
+                check(uri.scheme == "http" && uri.host == "127.0.0.1" && uri.path == "/proxy" && uri.port > 0) {
+                    "自定义线路未返回有效播放地址"
+                }
+                // 插件本地代理只能由播放器打开，不能走公网请求器。
+                return@withTimeout Reached(
+                    Playback(url = url, format = format, sourceKey = source.key,
+                        headers = result.headers, publicMedia = false, mediaHeaderAddress = url),
+                    CompletableDeferred(Unit), shown = null, received = { 0L },
                 )
             }
+            source = source.copy(mediaHeaders = result.headers)
+            episode = episode.copy(url = url, format = format)
         }
         val scope = source.mediaHeaders?.let { PublicMediaScope(source.key, it, episode.url) }
         val headers = scope?.headers.orEmpty()
@@ -1848,23 +1877,28 @@ class PlaybackService(
         if (resolver == null || !useCustom) return CandidateSearch(
             if (useDefault) searchBuiltInCandidates(item, hints, early) else emptyList(),
         )
-        fun publishPrimary(found: List<Candidate>) {
-            val primary = if (order == null) found else found.filter { routeIdOf(it.source.key) == order.first() }
-            if (primary.isNotEmpty()) early(primary)
-        }
-        if (!useDefault) return CandidateSearch(searchCustomRouteCandidates(resolver, item, hints, ::publishPrimary))
+        if (!useDefault) return CandidateSearch(searchCustomRouteCandidates(resolver, item, hints, early))
         return coroutineScope {
             val snapshots = Array(2) { emptyList<Candidate>() }
             val resultLock = Any()
-            fun publish(index: Int, candidates: List<Candidate>) {
-                synchronized(resultLock) {
-                    snapshots[index] = candidates
-                    publishPrimary(PlaybackMatchers.rank(snapshots.flatMap { it }))
+            var grace: Job? = null
+            fun publish(index: Int, candidates: List<Candidate>) = synchronized(resultLock) {
+                snapshots[index] = candidates
+                if (snapshots.all { it.isNotEmpty() }) {
+                    grace?.cancel()
+                    early(PlaybackMatchers.rank(snapshots.flatMap { it }))
+                } else if (grace == null && candidates.isNotEmpty()) {
+                    // 只等另一路的首批结果，慢仓库不能阻塞已有片源。
+                    grace = launch {
+                        delay(searchGraceMs)
+                        synchronized(resultLock) { early(PlaybackMatchers.rank(snapshots.flatMap { it })) }
+                    }
                 }
             }
             val builtIn = async { runCatching { searchBuiltInCandidates(item, hints) { publish(0, it) } } }
             val custom = async { runCatching { searchCustomRouteCandidates(resolver, item, hints) { publish(1, it) } } }
             val results = listOf(builtIn.await(), custom.await())
+            synchronized(resultLock) { grace?.cancel() }
             currentCoroutineContext().ensureActive()
             val items = PlaybackMatchers.rank(results.flatMap { it.getOrDefault(emptyList()) })
             if (items.isEmpty()) results.last().exceptionOrNull()?.let { if (it is PluginApprovalRequired) throw it }

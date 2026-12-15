@@ -75,6 +75,36 @@ class SourceHealthStoreTest {
     }
 
     @Test
+    fun `rebuffer count and exact elapsed time survive restart without cooling a working source`() {
+        val dir = directory()
+        try {
+            val path = File(dir, "health.json")
+            val store = SourceHealthStore(path, cfg, budget, clock = { at })
+            for (key in listOf("smooth", "once", "twice")) {
+                store.recordSuccess(key, "db-1", 1)
+                store.updateLive(key, playSeconds = 60.0)
+            }
+            store.recordRebuffer("smooth", "db-1", 0)
+            store.recordRebuffer("once", "db-1", 1_250)
+            store.recordRebuffer("twice", "db-1", 500)
+            store.recordRebuffer("twice", "db-1", 750)
+            store.flush()
+            store.flush()
+            val reopened = SourceHealthStore(path, cfg, budget, clock = { at })
+            val stats = reopened.snapshot().globals.associateBy { it.sourceKey }
+            assertEquals(0, stats.getValue("smooth").stallCount)
+            assertEquals(2, stats.getValue("twice").stallCount)
+            assertEquals(1.25, stats.getValue("twice").stallSeconds, 1e-9)
+            assertFalse(reopened.rankFor("twice", "db-1").cooled)
+            assertTrue(stats.getValue("once").score > stats.getValue("twice").score)
+            assertTrue(stats.getValue("smooth").score > stats.getValue("once").score)
+            assertTrue(reopened.rankFor("twice", "db-1").rank < reopened.rankFor("twice", "db-2").rank)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `flush persists live statistics exactly once`() {
         val dir = directory()
         try {

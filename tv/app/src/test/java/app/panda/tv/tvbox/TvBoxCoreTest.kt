@@ -32,6 +32,16 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 class TvBoxCoreTest {
+    private val pluginMedia = object : MediaFetcher {
+        override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> {
+            if ("sakura" in url) assertEquals("CustomTV/1.0", headers["User-Agent"])
+            return "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n#EXTINF:10,\nfirst.ts\n#EXT-X-ENDLIST" to url
+        }
+
+        override suspend fun open(url: String, headers: Map<String, String>) =
+            app.panda.tv.playback.admissionResponse(url, ByteArray(16), "application/octet-stream").first
+    }
+
     @Test
     fun `legacy minus one proxy ports bind to the approved plugin host`() {
         assertEquals("do=jar&url=encoded", TvBoxSpiderRuntime.localProxyQuery("http://127.0.0.1:-1/proxy?do=jar&url=encoded"))
@@ -504,6 +514,7 @@ class TvBoxCoreTest {
             },
             warmCache = WarmMediaCache(),
             catalogueFetcher = builtInFetcher,
+            mediaFetcher = pluginMedia,
             searchGraceMs = 20L,
             customRoutes = resolver,
         )
@@ -579,7 +590,7 @@ class TvBoxCoreTest {
                 override fun play(site: TvBoxSite, flag: String, id: String) = TvBoxPlayResult(url = "https://media.example.org/legacy.m3u8")
             }
             val playback = PlaybackService({ rules }, WarmMediaCache(), CatalogueFetcher { _, _ -> error("Unexpected built-in request") },
-                searchGraceMs = 10L, customRoutes = resolver)
+                searchGraceMs = 10L, mediaFetcher = pluginMedia, customRoutes = resolver)
             assertEquals(setOf("tvbox:cms", "tvbox:legacy"), playback.sources(item, 1, complete = true).list.map { it.key }.toSet())
             assertEquals("https://media.example.org/legacy.m3u8", playback.resolve(item, 1, from = "tvbox:legacy").url)
         }

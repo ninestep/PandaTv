@@ -13,6 +13,29 @@ import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
 class SourceIdentityTest {
+    @Test fun `locked episode can start while another catalogue is blocked`() = runBlocking {
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val catalogue = admissionCatalogue(admissionSerial)
+        val media = object : MediaFetcher {
+            override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = error("Unexpected manifest")
+            override suspend fun open(url: String, headers: Map<String, String>) = admissionResponse(url).first
+        }
+        val playback = PlaybackService({ admissionRules(listOf("fast", "slow")) }, WarmMediaCache(),
+            CatalogueFetcher { url, timeout ->
+                if (java.net.URI(url).host.startsWith("slow.")) release.await()
+                catalogue.getJson(url, timeout)
+            }, searchGraceMs = 10L, mediaFetcher = media)
+        try {
+            kotlinx.coroutines.withTimeout(2000L) {
+                val item = playback.prepareItem(admissionSerial, 2, sourceKey = "fast")
+                assertEquals("fast", playback.resolve(item, 2, from = "fast").sourceKey)
+                assertEquals("fast", playback.resolve(item, 3, from = "fast").sourceKey)
+            }
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
     @Test fun `detail lists each matching source once and respects its missing episodes when playing`() = runBlocking {
         val rules = admissionRules(listOf("full", "partial", "empty"))
         val fetch = CatalogueFetcher { url, _ ->

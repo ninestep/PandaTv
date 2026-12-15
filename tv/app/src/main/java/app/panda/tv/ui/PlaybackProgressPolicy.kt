@@ -2,6 +2,37 @@ package app.panda.tv.ui
 
 internal data class PlaybackProgressSample(val positionMs: Long, val advancedAtMs: Long)
 
+internal class PlaybackContinuity {
+    private var stalledSince: Long? = null
+    private var playingSince: Long? = null
+    private var confirmed = false
+
+    fun stall(now: Long) {
+        if (stalledSince == null) stalledSince = now
+        playingSince = null
+        confirmed = false
+    }
+
+    fun finishStall(now: Long): Long {
+        val start = stalledSince ?: return 0L
+        stalledSince = null
+        return (now - start).coerceAtLeast(0L)
+    }
+
+    fun advancing(now: Long): Boolean {
+        val start = playingSince ?: now.also { playingSince = it }
+        if (confirmed || now - start < 15_000L) return false
+        confirmed = true
+        return true
+    }
+
+    fun reset() {
+        stalledSince = null
+        playingSince = null
+        confirmed = false
+    }
+}
+
 internal object PlaybackProgressPolicy {
     const val STALL_TIMEOUT_MS = 20_000L
     private const val MIN_PROGRESS_MS = 80L

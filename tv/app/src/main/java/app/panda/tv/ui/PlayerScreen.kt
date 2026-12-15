@@ -84,7 +84,8 @@ class PlayerScreen(
         putString("id", itemId)
         putInt("episode", episode)
         putString("episodeKey", mediaItem?.episodeKey(episode))
-        putString("sourceKey", catalogueSource)
+        putString("sourceKey", lockedSource ?: catalogueSource)
+        putString("lockedSource", lockedSource)
         putBoolean("play", playRequested)
         if (playingEpisode == episode && startedPlayback) exoPlayer?.let { putDouble("position", it.currentPosition / 1000.0) }
     }
@@ -269,6 +270,8 @@ class PlayerScreen(
     private var episode = initialEpisode
     private var playbackData: Playback? = null
     private var playSources: PlaySources? = null
+    private var lockedSource = restored?.getString("lockedSource")
+    private val continuity = PlaybackContinuity()
     private var exoPlayer: ExoPlayer? = null
     private var lastVideoSize: VideoSize? = null
     private val initialSettings = nav.app.userStore.get().settings.also { PlaybackPreferences.observeDefaults(it) }
@@ -332,6 +335,8 @@ class PlayerScreen(
     }
 
     override fun onHidden() {
+        finishStall()
+        continuity.reset()
         screenShown = false
         hideSourceNotice()
         pauseStartupWatch()
@@ -362,6 +367,8 @@ class PlayerScreen(
     }
 
     override fun onDestroy() {
+        finishStall()
+        nav.app.flushAll()
         watchGate.stop()
         destroyed = true
         hideSourceNotice()
@@ -738,6 +745,7 @@ class PlayerScreen(
                     android.os.SystemClock.elapsedRealtime(),
                 )
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    continuity.reset()
                     bufferScene = "seek"
                     bufferSamples.clear()
                 }
@@ -757,6 +765,7 @@ class PlayerScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (!isCurrentMedia()) return
+                if (playbackState != Player.STATE_BUFFERING) finishStall()
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         val bufferingDecision = if (
@@ -770,6 +779,7 @@ class PlayerScreen(
                                 android.os.SystemClock.elapsedRealtime(),
                             )
                         } else null
+                        if (bufferingDecision != null && screenShown) continuity.stall(android.os.SystemClock.elapsedRealtime())
                         if (bufferingDecision != null) {
                             speedBufferingSample = bufferingDecision.sample
                             if (bufferingDecision.changed) {
@@ -823,6 +833,10 @@ class PlayerScreen(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!isCurrentMedia()) return
+                if (!playWhenReady) {
+                    finishStall()
+                    continuity.reset()
+                }
                 if (playWhenReady) watchStartup() else pauseStartupWatch()
                 syncButtons()
             }
@@ -875,6 +889,15 @@ class PlayerScreen(
         surfaceView.layoutParams = lp
     }
 
+    private fun finishStall() {
+        val duration = continuity.finishStall(android.os.SystemClock.elapsedRealtime())
+        val source = playbackData?.sourceKey ?: return
+        if (duration > 0) {
+            preloadJob?.cancel()
+            nav.app.playback.recordRebuffer(itemId, source, duration)
+        }
+    }
+
     private fun loadAndStart(
         retry: Boolean,
         fromSource: String?,
@@ -890,6 +913,7 @@ class PlayerScreen(
         exoPlayer?.setScrubbingModeEnabled(false)
         saveHistory()
         val generation = ++loadGeneration
+        val requestedSource = fromSource ?: lockedSource
         val targetEpisode = episode
         val switchingFrom = playbackData?.takeIf { playingEpisode == targetEpisode }
         val targetQuality = quality
@@ -905,6 +929,8 @@ class PlayerScreen(
         preloadJob?.cancel()
         idleJob?.cancel()
         if (!keepPicture) {
+            finishStall()
+            continuity.reset()
             // A different episode must never show or save the old episode's media.
             hideSourceNotice()
             activeMediaId = null
@@ -948,11 +974,11 @@ class PlayerScreen(
                     val workHints = dataSource.workHints(item.id)
                     var candidate: Playback? = null
                     var lastError: Throwable? = null
-                    val maxTries = if (retry || fromSource != null) 1 else 3
+                    val maxTries = if (retry || requestedSource != null) 1 else 3
                     for (attempt in 0 until maxTries) {
                         try {
                             candidate = playbackService.resolve(item, targetEpisode, targetQuality, retry = retry,
-                                hints = workHints, from = fromSource, retryFailureKind = retryFailureKind, switchingFrom = switchingFrom,
+                                hints = workHints, from = requestedSource, retryFailureKind = retryFailureKind, switchingFrom = switchingFrom,
                                 userRetry = userRetry, failedCandidates = rejectedCandidates)
                             break
                         } catch (cancelled: CancellationException) {
@@ -980,7 +1006,10 @@ class PlayerScreen(
                 sourceStarted = false
                 startedPlayback = false
                 recoveryProgressFromMs = null
+                finishStall()
+                continuity.reset()
                 playbackData = resolved
+                if (lockedSource != null) lockedSource = resolved.sourceKey
                 if (catalogueSource != resolved.sourceKey) catalogueSource = null
                 val prefix = "$itemId:${resolved.sourceKey}:"
                 manualIntro = chapterPrefs.getFloat(prefix + "intro", 0f).takeIf { it > 0 }?.toDouble()
@@ -1009,7 +1038,7 @@ class PlayerScreen(
                         val oldSources = playSources
                         val oldItem = mediaItem
                         val panel = panelMode
-                        val focusedSource = oldSources?.list?.getOrNull(sideGrid.selectedPosition)?.key
+                        val focusedSource = oldSources?.list?.getOrNull(sideGrid.selectedPosition - 1)?.key
                         val focusedEpisode = if (panel == Panel.EPISODES && oldItem != null) Rules.playableEpisodes(oldItem).getOrNull(sideGrid.selectedPosition) else null
                         if (srcs != null) playSources = srcs
                         if (available != null) {
@@ -1027,7 +1056,7 @@ class PlayerScreen(
                         if (panel == Panel.LINES && oldSources != playSources) {
                             openPanel(panel, lineBtn)
                             val position = playSources?.list?.indexOfFirst { it.key == focusedSource } ?: -1
-                            if (position >= 0) sideGrid.selectedPosition = position
+                            sideGrid.selectedPosition = position + 1
                         } else if (panel == Panel.EPISODES && oldItem != mediaItem) {
                             openPanel(panel, episodesBtn)
                             val position = mediaItem?.let { Rules.playableEpisodes(it).indexOf(focusedEpisode) } ?: -1
@@ -1158,6 +1187,8 @@ class PlayerScreen(
         retainCurrent: Boolean = false,
     ): Boolean {
         if (destroyed) return false
+        if (lockedSource != null && retainCurrent) return false
+        if (!retainCurrent) finishStall()
         if (retainCurrent) {
             if (loadJob?.isActive == true || failedCandidates.isNotEmpty()) return false
             val now = System.currentTimeMillis()
@@ -1178,6 +1209,12 @@ class PlayerScreen(
         val p = exoPlayer
         if (p != null && p.duration > 0L) resumeAtSec = p.currentPosition.coerceAtLeast(0L) / 1000.0
         if (!retainCurrent) p?.pause()
+        val locked = lockedSource
+        if (locked != null) {
+            nav.app.sourceHealth?.recordFailure(locked, playbackFailureKind(sourceStarted), itemId, episode)
+            showError(cause)
+            return true
+        }
         Log.i("PandaTV", "[recovery] episode=$episode source=${playbackData?.sourceKey} reason=${cause.message?.take(100)} preventive=$retainCurrent")
         showOsd(TvIcon.REFRESH, Copy.Extra.RESTORING_SOURCE)
         loadAndStart(
@@ -1191,6 +1228,7 @@ class PlayerScreen(
     }
 
     private fun showError(t: Throwable) {
+        finishStall()
         hideSourceNotice()
         startedPlayback = false
         sourceStarted = false
@@ -1214,6 +1252,16 @@ class PlayerScreen(
             failedCandidates.clear()
             switchEvents.clear()
             loadAndStart(retry = true, fromSource = null, userRetry = true)
+        }
+        if (lockedSource != null) {
+            box.addView(Theme.pillButton(ctx, "解除锁定并自动选源").apply {
+                setOnClickListener {
+                    lockedSource = null
+                    catalogueSource = null
+                    nav.app.playback.clearSourcePreference(itemId)
+                    loadAndStart(retry = true, fromSource = null, userRetry = true)
+                }
+            })
         }
         box.addView(Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -1326,14 +1374,15 @@ class PlayerScreen(
                         }
                     }
                 }
-                if (monitoring && sourceStarted) {
+                if (monitoring && bufferScene != "seek") {
                     val sourceKey = playbackData?.sourceKey
-                    val stalling = p.playbackState == Player.STATE_BUFFERING || (p.isPlaying && posMs <= previousPosition)
-                    if (sourceKey != null) nav.app.sourceHealth?.updateLive(
-                        sourceKey,
-                        playSeconds = if (p.isPlaying && !stalling) 1.0 else 0.0,
-                        stallSeconds = if (stalling) 1.0 else 0.0,
-                    )
+                    if (p.isPlaying && posMs > previousPosition && sourceKey != null) {
+                        finishStall()
+                        nav.app.sourceHealth?.updateLive(sourceKey, playSeconds = 1.0)
+                        if (continuity.advancing(nowMs)) nav.app.playback.markSmooth(itemId, sourceKey)
+                    } else if (p.isPlaying && posMs == previousPosition) {
+                        continuity.stall(progressSample.advancedAtMs)
+                    }
                 }
                 if (monitoring && PlaybackProgressPolicy.isStalled(nowMs, progressSample)) {
                     progressSample = PlaybackProgressSample(posMs, nowMs)
@@ -1348,7 +1397,7 @@ class PlayerScreen(
                     val settings = nav.app.userStore.get().settings
                     val following = nextEpisode()
                     val enoughAhead = p.bufferedPosition >= durMs - 50L || p.bufferedPosition - posMs >= 10_000L * speed
-                    if (following != null && preparedNext != following && durSec - posSec <= 90.0 &&
+                    if (lockedSource == null && following != null && preparedNext != following && durSec - posSec <= 90.0 &&
                         monitoring && p.isPlaying && enoughAhead) {
                         preparedNext = following
                         preloadJob?.cancel()
@@ -1457,9 +1506,13 @@ class PlayerScreen(
 
         syncPlayerTools()
         val srcs = playSources
-        lineBtn.visibility = if (srcs != null && srcs.list.size > 1) View.VISIBLE else View.GONE
+        lineBtn.visibility = if (srcs != null && (srcs.list.size > 1 || lockedSource != null)) View.VISIBLE else View.GONE
         val curName = srcs?.list?.firstOrNull { it.key == srcs.current }?.name
-        (lineBtn.getChildAt(1) as? TextView)?.text = if (curName != null) "${Copy.Extra.LINE}: $curName" else Copy.Extra.LINE
+        (lineBtn.getChildAt(1) as? TextView)?.text = when {
+            lockedSource != null -> "已锁定 · ${curName.orEmpty()}"
+            curName != null -> "${Copy.Extra.LINE}: $curName"
+            else -> Copy.Extra.LINE
+        }
     }
 
     private fun seekablePlayer(): ExoPlayer? = exoPlayer?.takeIf {
@@ -1676,16 +1729,29 @@ class PlayerScreen(
             }
             Panel.LINES -> {
                 val sources = playSources ?: return
-                count = sources.list.size
-                selected = sources.list.indexOfFirst { it.key == sources.current }
+                count = sources.list.size + 1
+                selected = sources.list.indexOfFirst { it.key == sources.current } + 1
                 title = Copy.Extra.LINE
-                label = { sources.list[it].name }
+                label = { index ->
+                    if (index > 0) sources.list[index - 1].name
+                    else if (lockedSource == null) "锁定当前片源" else "解除锁定 · 自动选源"
+                }
                 pick = { index ->
-                    if (index != selected) {
+                    if (index == 0) {
+                        if (lockedSource == null) {
+                            if (loadJob?.isActive == true) loadJob?.cancel()
+                            lockedSource = playbackData?.sourceKey
+                            preloadJob?.cancel()
+                        } else {
+                            lockedSource = null
+                            nav.app.playback.clearSourcePreference(itemId)
+                        }
+                        syncButtons()
+                    } else if (index != selected) {
                         exoPlayer?.let { if (it.currentPosition > 0L) resumeAtSec = it.currentPosition / 1000.0 }
                         showOsd(TvIcon.REFRESH, Copy.Extra.SWITCHING_LINE)
                         failedCandidates.clear()
-                        loadAndStart(retry = false, fromSource = sources.list[index].key)
+                        loadAndStart(retry = false, fromSource = sources.list[index - 1].key)
                     }
                 }
             }
