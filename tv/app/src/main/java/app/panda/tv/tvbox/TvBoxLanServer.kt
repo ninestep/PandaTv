@@ -68,6 +68,7 @@ class TvBoxLanServer(
     private enum class Service { PROXY, MANAGEMENT, PAIRING }
 
     private class Listener(val socket: ServerSocket, workers: Int) {
+        var acceptThread: Thread? = null
         val clients = ConcurrentHashMap<Socket, Unit>()
         val pool = Executors.newFixedThreadPool(workers) { runnable ->
             Thread(runnable, "PandaTvHttpWorker").apply { isDaemon = true }
@@ -75,6 +76,12 @@ class TvBoxLanServer(
 
         fun close() {
             runCatching { socket.close() }
+            // Linux 上阻塞的 accept 退出后，原端口才能可靠地重新绑定。
+            try {
+                acceptThread?.join(1000)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
             for (client in clients.keys) runCatching { client.close() }
             pool.shutdownNow()
         }
@@ -209,7 +216,7 @@ class TvBoxLanServer(
     }
 
     private fun accept(listener: Listener, service: Service) {
-        Thread({
+        listener.acceptThread = Thread({
             while (!listener.socket.isClosed) {
                 val client = try { listener.socket.accept() } catch (_: java.io.IOException) { break }
                 if (listener.clients.size >= MAX_CLIENTS || listener.socket.isClosed) {
