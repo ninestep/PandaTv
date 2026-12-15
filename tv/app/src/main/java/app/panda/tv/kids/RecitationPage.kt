@@ -54,15 +54,11 @@ internal class RecitationPage(private val activity: Activity) {
     fun cancel() {
         timer?.cancel()
         timer = null
-        stopSpeech()
-    }
-
-    fun close() {
-        cancel()
         speech?.close()
+        speech = null
     }
 
-    fun show(issue: JSONObject, begin: Runnable, submit: Submit): TextView {
+    fun show(api: KidsApi, taskId: String, issue: JSONObject, begin: Runnable, submit: Submit): TextView {
         val question = issue.getJSONObject("question")
         val english = question.getString("kind") == "english"
         val original = question.getString("stem")
@@ -90,15 +86,16 @@ internal class RecitationPage(private val activity: Activity) {
         if (english) line(caption, 18f, Theme.PAPER_70)
         if (!recall) {
             line("记住后有 ${question.getInt("countdown_seconds")} 秒答题", 15f, Theme.BAMBOO_400)
-            val reader = speech ?: RecitationSpeech(activity).also { speech = it }
             val feedback = KidsUi.notice(activity, page, "")
+            val reader = RecitationSpeech(activity, api, taskId, issue.getString("id"), stem, english, feedback)
+            speech = reader
             val row = KidsUi.row(activity, page)
-            KidsUi.action(activity, row, "重读", false) { reader.speak(stem, english, feedback) }
+            KidsUi.action(activity, row, "重读", false) { reader.speak() }
                 .enableMixedInput()
             val ready = KidsUi.action(activity, row, "记住了", true) { begin.run() }
             ready.enableMixedInput()
             ready.requestFocus()
-            reader.speak(stem, english, feedback)
+            reader.speak()
             return notice
         }
 

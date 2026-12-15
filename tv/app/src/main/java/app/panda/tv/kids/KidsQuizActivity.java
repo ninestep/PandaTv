@@ -54,7 +54,7 @@ public class KidsQuizActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        recitation.close();
+        recitation.cancel();
         generation++;
         worker.shutdownNow();
         super.onDestroy();
@@ -172,7 +172,8 @@ public class KidsQuizActivity extends Activity {
         }
         String kind = question.getString("kind");
         if ("english".equals(kind) || "poem".equals(kind)) {
-            status = recitation.show(issue, () -> request(null, true), ids -> request(ids, false));
+            status = recitation.show(api, task.getString("id"), issue,
+                    () -> request(null, true), ids -> request(ids, false));
             return;
         }
         LinearLayout page = KidsUi.question(this, title);

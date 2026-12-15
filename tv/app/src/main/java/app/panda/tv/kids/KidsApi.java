@@ -66,6 +66,12 @@ public final class KidsApi {
         }
     }
 
+    okhttp3.Call speech(String task, String issue) {
+        HttpUrl url = base.newBuilder().addPathSegments("device/tasks").addPathSegment(task)
+                .addPathSegment("speech").addQueryParameter("issue_id", issue).build();
+        return CLIENT.newCall(requestBuilder(url.toString()).get().build());
+    }
+
     public byte[] image(String path) throws IOException {
         try (Response response = CLIENT.newCall(requestBuilder(path).get().build()).execute()) {
             if (!response.isSuccessful()) throw new IOException("图片加载失败（" + response.code() + "）");
