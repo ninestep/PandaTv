@@ -1,5 +1,6 @@
 package app.panda.mobile
 
+import app.panda.tv.kids.EdgeSpeech
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -7,11 +8,14 @@ import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.brotli.dec.BrotliInputStream
+import org.json.JSONException
+import org.json.JSONObject
 import android.annotation.SuppressLint
 import android.os.Build
 import java.io.BufferedInputStream
@@ -210,6 +214,13 @@ class LocalProxyServer(
                             corsHeaders() + ("Content-Type" to (result.getOrNull(1)?.toString() ?: "application/octet-stream")), -1); it.copyTo(output) }
                     } catch (_: Exception) { writeResponse(output, 502, corsHeaders(), ByteArray(0)) }
                 }
+                req.path.startsWith("/__panda/kids/") && req.method == "POST" -> {
+                    if (!isAuthorizedHeader(req)) {
+                        writeResponse(output, 401, emptyMap(), ByteArray(0))
+                        return
+                    }
+                    handleKidsSpeech(req, output)
+                }
                 req.path == "/__panda/fetch" && req.method == "POST" -> {
                     if (!isAuthorizedHeader(req)) {
                         writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
@@ -324,7 +335,7 @@ class LocalProxyServer(
             headers[line.substring(0, colon).trim().lowercase(Locale.US)] = line.substring(colon + 1).trim()
         }
 
-        val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 8 * 1024 * 1024) ?: 0
+        val contentLength = headers["content-length"]?.let { it.toIntOrNull()?.takeIf { size -> size in 0..8 * 1024 * 1024 } ?: return null } ?: 0
         if (mediaOnly && (contentLength != 0 || (method != "GET" && method != "HEAD"))) return null
         val body = ByteArray(contentLength)
         var readTotal = 0
@@ -351,7 +362,8 @@ class LocalProxyServer(
             }
         }
 
-        return HttpReq(method, path, query, headers, if (readTotal == contentLength) body else body.copyOf(readTotal))
+        if (readTotal != contentLength) return null
+        return HttpReq(method, path, query, headers, body)
     }
 
     private fun isAuthorizedHeader(req: HttpReq): Boolean = req.headers["x-panda-token"] == sessionKey
@@ -370,6 +382,55 @@ class LocalProxyServer(
             mapOf("Content-Type" to "application/json; charset=utf-8", "Cache-Control" to "no-store"),
             gson.toJson(obj).toByteArray(StandardCharsets.UTF_8),
         )
+    }
+
+    private fun handleKidsSpeech(req: HttpReq, output: OutputStream) {
+        val headers = mapOf("Cache-Control" to "no-store")
+        try {
+            when (req.path) {
+                "/__panda/kids/synthesize" -> {
+                    require(req.body.size in 1..16_384)
+                    val data = JSONObject(req.body.toString(Charsets.UTF_8))
+                    val text = data.getString("text")
+                    require(text.isNotBlank() && text.codePointCount(0, text.length) <= 1000)
+                    val audio = EdgeSpeech.synthesize(text, data.getString("voice"), data.getInt("rate"),
+                        data.getInt("pitch"), data.getJSONObject("edge"))
+                    writeResponse(output, 200, headers + ("Content-Type" to "audio/mpeg"), audio)
+                }
+                "/__panda/kids/upload" -> {
+                    val code = uploadKidsSpeech(req)
+                    writeResponse(output, code, headers, ByteArray(0))
+                }
+                else -> writeResponse(output, 404, headers, ByteArray(0))
+            }
+        } catch (error: JSONException) {
+            writeResponse(output, 400, headers, ByteArray(0))
+        } catch (error: IllegalArgumentException) {
+            writeResponse(output, 400, headers, ByteArray(0))
+        } catch (error: IOException) {
+            writeResponse(output, 502, headers, ByteArray(0))
+        }
+    }
+
+    private fun uploadKidsSpeech(req: HttpReq): Int {
+        require(req.body.isNotEmpty())
+        val url = requireNotNull(req.headers["x-kids-url"]?.toHttpUrlOrNull())
+        require(url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null)
+        require(Regex("/api/device/tasks/[a-zA-Z0-9_-]+/speech$").containsMatchIn(url.encodedPath))
+        val token = req.headers["x-kids-token"].orEmpty()
+        val issue = req.headers["x-kids-issue"].orEmpty()
+        val lease = req.headers["x-kids-lease"].orEmpty()
+        require(token.isNotBlank() && issue.length in 1..80 && lease.length in 1..128)
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("issue_id", issue)
+            .addFormDataPart("lease", lease)
+            .addFormDataPart("file", "speech.mp3", req.body.toRequestBody("audio/mpeg".toMediaTypeOrNull()))
+            .build()
+        val request = Request.Builder().url(url).header("Authorization", "Bearer $token").post(body).build()
+        // 不允许重定向携带设备凭证或语音文件离开本次配对的题库。
+        val client = httpClient.newBuilder().followRedirects(false).followSslRedirects(false)
+            .callTimeout(25, TimeUnit.SECONDS).build()
+        return client.newCall(request).execute().use { it.code }
     }
 
     private fun handleProxyFetch(req: HttpReq, output: OutputStream) {

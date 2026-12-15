@@ -9,6 +9,7 @@ import { SEEK_STEP_SECONDS } from '../contract/constants'
 import { extra } from '../copy.extra'
 import { Icon } from './components'
 import { registerBackHandler } from './router'
+import { playbackBlocked } from './PlayerKids'
 
 type Dlna = Extract<MobileCast, { kind: 'dlna' }>
 type AirPlay = Extract<MobileCast, { kind: 'airplay' }>
@@ -21,6 +22,7 @@ type CastingProps = {
   video: RefObject<HTMLVideoElement | null>
   player: RefObject<HTMLDivElement | null>
   enabled: boolean
+  blocked: boolean
   notify(message: string): void
 }
 
@@ -101,7 +103,7 @@ function CastControls({ player, status, duration, position, paused, busy, action
   </section>, player)
 }
 
-export function DlnaCasting({ bridge, media, video, player, title, enabled, notify, onConnecting, onStart, onPosition, onEnd }: CastingProps & {
+export function DlnaCasting({ bridge, media, video, player, title, enabled, blocked, notify, onConnecting, onStart, onPosition, onEnd }: CastingProps & {
   bridge: Dlna; title: string; onConnecting(value: boolean): void
   onStart(position: number): void; onPosition(position: number): void; onEnd(position: number): void
 }) {
@@ -111,6 +113,7 @@ export function DlnaCasting({ bridge, media, video, player, title, enabled, noti
   const [session, setSession] = useState<CastSession>()
   const [failure, setFailure] = useState('')
   const active = useRef<CastSession>(undefined)
+  const resume = useRef<string>(undefined)
   const connecting = useRef<AbortController>(undefined)
   const controlling = useRef(false)
   const mounted = useRef(false)
@@ -119,6 +122,7 @@ export function DlnaCasting({ bridge, media, video, player, title, enabled, noti
 
   const finish = (remote: CastSession) => {
     active.current = undefined
+    resume.current = undefined
     setSession(undefined)
     setOpen(false)
     callbacks.current.onEnd(remote.position)
@@ -191,7 +195,7 @@ export function DlnaCasting({ bridge, media, video, player, title, enabled, noti
   }
 
   const connect = async (deviceId: string) => {
-    if (operation || connecting.current || !enabled) return
+    if (operation || connecting.current || !enabled || playbackBlocked()) return
     const controller = new AbortController()
     connecting.current = controller
     setOperation('start')
@@ -218,7 +222,7 @@ export function DlnaCasting({ bridge, media, video, player, title, enabled, noti
   }
 
   const control = async (action: 'play' | 'pause' | 'seek' | 'stop', position?: number) => {
-    if (!session || operation || controlling.current) return
+    if (!session || operation || controlling.current || (action === 'play' && playbackBlocked())) return
     controlling.current = true
     setOperation('control')
     setFailure('')
@@ -227,6 +231,7 @@ export function DlnaCasting({ bridge, media, video, player, title, enabled, noti
     try {
       const remote = await bridge.control(session.id, action, position)
       if (!mounted.current || active.current?.id !== session.id) return
+      if (action === 'pause' && !remote.paused && !remote.stopped) throw new Error(extra.castControlFailed)
       if (remote.stopped) finish(remote)
       else {
         active.current = remote
@@ -235,7 +240,12 @@ export function DlnaCasting({ bridge, media, video, player, title, enabled, noti
       }
     } catch {
       if (mounted.current && active.current?.id === session.id) {
-        setSession(active.current)
+        if (action === 'pause' && resume.current === session.id) {
+          // 不支持暂停的接收端必须断开，不能让电视在答题时继续播放。
+          finish(active.current)
+          void bridge.control(session.id, 'stop').then(() => notify(extra.castEnded), () => notify(extra.castControlFailed))
+          return
+        } else setSession(active.current)
         if (open) setFailure(extra.castControlFailed)
         else notify(extra.castControlFailed)
       }
@@ -244,6 +254,29 @@ export function DlnaCasting({ bridge, media, video, player, title, enabled, noti
       if (mounted.current) setOperation(undefined)
     }
   }
+
+  useEffect(() => {
+    const kids = window.panda.kids
+    if (!kids || !session) return
+    kids.watching(!session.paused && !blocked)
+    return () => kids.watching(false)
+  }, [session?.id, session?.paused, blocked])
+
+  useEffect(() => {
+    if (blocked) {
+      setOpen(false)
+      cancelConnection()
+    }
+    // 等正在进行的指令完成再同步，避免快进或状态轮询覆盖暂停。
+    if (!session || operation) return
+    if (blocked && !session.paused) {
+      resume.current = session.id
+      void control('pause')
+    } else if (!blocked && resume.current === session.id) {
+      resume.current = undefined
+      if (session.paused) void control('play')
+    }
+  }, [session?.id, session?.paused, operation, blocked])
 
   const status = session && fmt(extra.castPlayingOn, { name: session.name })
   return <>
@@ -274,7 +307,7 @@ export function DlnaCasting({ bridge, media, video, player, title, enabled, noti
   </>
 }
 
-export function AirPlayCasting({ bridge, media, video, player, enabled, notify, position, duration, paused, failed, onActive, onUrl, onToggle, onSeek }: CastingProps & {
+export function AirPlayCasting({ bridge, media, video, player, enabled, blocked, notify, position, duration, paused, failed, onActive, onUrl, onToggle, onSeek }: CastingProps & {
   bridge: AirPlay; position: number; duration: number; paused: boolean; failed: boolean
   onActive(active: boolean): void; onUrl(source: string, url?: string): boolean
   onToggle(): void; onSeek(position: number): void
@@ -336,6 +369,13 @@ export function AirPlayCasting({ bridge, media, video, player, enabled, notify, 
       release(false)
     }
   }, [video, release])
+
+  useEffect(() => {
+    if (!blocked) return
+    panelOpen.current = false
+    setOpen(false)
+    if (!active.current) release(true)
+  }, [blocked, release])
 
   useEffect(() => {
     if (!failed || !attached.current) return

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
-  <key>CFBundleDisplayName</key><string>Panda</string>
+  <key>CFBundleDisplayName</key><string>PandaTV Kids</string>
   <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
@@ -23,7 +23,7 @@
   <array>
     <string>audio</string>
   </array>
-  <key>NSLocalNetworkUsageDescription</key><string>允许 Panda 将当前视频投放到同一网络中的 AirPlay 设备。</string>
+  <key>NSLocalNetworkUsageDescription</key><string>允许 PandaTV Kids 连接家长设置的局域网题库，或向同一网络的 AirPlay 设备投屏。</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoadsInWebContent</key><true/>

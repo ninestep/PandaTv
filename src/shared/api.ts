@@ -64,6 +64,13 @@ export type MobileCast = {
 }
 
 export interface PandaBridge {
+  kids?: {
+    subscribe(listener: () => void): () => void
+    enabled(): boolean
+    blocked(): boolean
+    watching(active: boolean): void
+    settings(): void
+  }
   cast?: MobileCast
   routes: CustomRoutesApi
   data: Omit<DataSource, 'detail'> & {

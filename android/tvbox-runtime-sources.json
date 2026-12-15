@@ -1,4 +1,5 @@
 [
+  "app/panda/tv/kids/EdgeSpeech.kt",
   "app/panda/tv/model/Json.kt",
   "app/panda/tv/net/PublicNetwork.kt",
   "app/panda/tv/net/TlsCompat.kt",

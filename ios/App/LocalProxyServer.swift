@@ -229,7 +229,8 @@ final class LocalProxyServer {
   }
 
   private func readRequest(on connection: NWConnection, buffer: Data, expectedTotal: Int?, airPlay: AirPlayMedia? = nil) {
-    let maxRequestBytes = airPlay == nil ? 8 * 1024 * 1024 : 16 * 1024
+    // 上传的 8 MiB 限制只计算音频，HTTP 头另留空间。
+    let maxRequestBytes = airPlay == nil ? KidsSpeech.maxAudioBytes + 16 * 1024 : 16 * 1024
     connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
       guard let self else {
         connection.cancel()
@@ -325,6 +326,14 @@ final class LocalProxyServer {
         return
       }
       handleProxyFetch(req, on: connection)
+      return
+    }
+    if req.path.hasPrefix("/__panda/kids/") && req.method == "POST" {
+      guard isAuthorizedHeader(req) else {
+        sendResponse(connection, status: 401, headers: [:], body: Data())
+        return
+      }
+      handleKidsSpeech(req, on: connection)
       return
     }
 #if os(iOS)
@@ -450,6 +459,32 @@ final class LocalProxyServer {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
     ], body: data)
+  }
+
+  private func handleKidsSpeech(_ req: ParsedHTTPRequest, on connection: NWConnection) {
+    Task {
+      do {
+        switch req.path {
+        case "/__panda/kids/synthesize":
+          guard req.body.count <= 32 * 1024 else { throw KidsSpeech.Failure.invalidRequest }
+          let input = try JSONDecoder().decode(KidsSpeech.Input.self, from: req.body)
+          let audio = try await KidsSpeech.synthesize(input, session: noRedirectSession)
+          sendResponse(connection, status: 200, headers: ["Content-Type": "audio/mpeg", "Cache-Control": "no-store"], body: audio)
+        case "/__panda/kids/upload":
+          let request = try KidsSpeech.uploadRequest(headers: req.headers, audio: req.body)
+          let (_, response) = try await noRedirectSession.data(for: request)
+          let status = (response as? HTTPURLResponse)?.statusCode ?? 502
+          sendResponse(connection, status: status == 204 || (400...599).contains(status) ? status : 502,
+                       headers: [:], body: Data())
+        default:
+          sendResponse(connection, status: 404, headers: [:], body: Data())
+        }
+      } catch KidsSpeech.Failure.invalidRequest, is DecodingError {
+        sendResponse(connection, status: 400, headers: [:], body: Data())
+      } catch {
+        sendResponse(connection, status: 502, headers: [:], body: Data())
+      }
+    }
   }
 
   private func handleProxyFetch(_ req: ParsedHTTPRequest, on connection: NWConnection) {

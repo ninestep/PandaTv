@@ -18,6 +18,7 @@ import { dataAttr, EpisodeCells, Icon, IconButton, MediaImage, SelectMenu } from
 import { EpisodePicker } from './MobileEpisodes'
 import { DanmuOverlay } from './DanmuOverlay'
 import { AirPlayCasting, DlnaCasting } from './PlayerCasting'
+import { bindKidsPlayback, playbackBlocked } from './PlayerKids'
 import { usePlayerGestures } from './player-gestures'
 import { countBlockedDanmu } from './danmu-engine'
 import { errorText, useCatalogueRevision, useNotify, useRemote, useUser } from './state'
@@ -208,6 +209,7 @@ function PlayerMedia({
   const dlnaConnecting = useRef(false)
   const dlnaPosition = useRef<number | undefined>(undefined)
   const [casting, setCasting] = useState(false)
+  const [blocked, setBlocked] = useState(() => playbackBlocked())
   const [airPlayFailed, setAirPlayFailed] = useState(false)
   const changeAirPlayAddress = useRef<(source: string, url?: string) => boolean>(undefined)
   const seekRevision = useRef(0)
@@ -401,7 +403,7 @@ function PlayerMedia({
     wake()
   }
   const play = () => {
-    if (dlnaActive.current || dlnaConnecting.current) return
+    if (dlnaActive.current || dlnaConnecting.current || playbackBlocked()) return
     const v = video.current
     if (!v || error) return
     if (!ready) {
@@ -443,7 +445,7 @@ function PlayerMedia({
     void save(video.current, position)
   }
   const advanceEpisode = (manual: boolean) => {
-    if (dlnaActive.current || dlnaConnecting.current) return
+    if (dlnaActive.current || dlnaConnecting.current || playbackBlocked()) return
     const current = latest.current
     const target = nextEpisode(current.item, current.episode)
     if (target === undefined || autoAdvanced.current) return
@@ -606,6 +608,7 @@ function PlayerMedia({
       if (xy !== lastXY) { lastXY = xy; controls.current.wake() }
     }
     const keyboard = (event: KeyboardEvent) => {
+      if (playbackBlocked()) return
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || latest.current.panelOpen || document.querySelector('.menu[data-open], .cast-dialog, .episode-sheet')) return
       const target = event.target as HTMLElement
       const onSlider = Boolean(target.closest('.slider'))
@@ -653,6 +656,26 @@ function PlayerMedia({
       if (!embedded && !location.hash.startsWith('#/play/')) void window.panda.window.fullscreen(false)
     }
   }, [])
+
+  useEffect(() => {
+    const kids = window.panda.kids
+    const v = video.current
+    if (!kids || !v) return
+    return bindKidsPlayback(kids, v, () => dlnaActive.current, locked => {
+      setBlocked(locked)
+      if (locked) {
+        setPanelOpen(false)
+        setDanmuOpen(false)
+        startupWatch.current?.setEnabled(false)
+      } else if (playRequested.current && !dlnaActive.current && !v.ended && !latest.current.error) {
+        startupWatch.current?.setEnabled(true)
+        // 如果仍在加载，由 loadedmetadata 负责开始播放。
+        if (v.readyState >= v.HAVE_METADATA) void v.play().catch(error => {
+          if (error.name !== 'AbortError') { setPaused(true); notify(errorText(error)) }
+        })
+      }
+    })
+  }, [notify])
 
   useEffect(() => {
     if (!fullscreen || mobileWatch) return
@@ -850,7 +873,7 @@ function PlayerMedia({
         if (address === url) return true
         if (!reattaching) {
           media.targetPosition = v.currentTime
-          playRequested.current = !v.paused
+          if (!playbackBlocked()) playRequested.current = !v.paused
         }
         beginReattach()
         address = url
@@ -920,7 +943,7 @@ function PlayerMedia({
           if (target > 0 && (reattaching || Math.abs(v.currentTime - target) > 1)) v.currentTime = target
         }
         refresh()
-        if (playRequested.current) void v.play().catch(error => {
+        if (playRequested.current && !playbackBlocked()) void v.play().catch(error => {
           if (error.name === 'NotAllowedError') {
             if (!reattaching) sourceStarted = true
             setPaused(true); setWaiting(false)
@@ -1098,7 +1121,7 @@ function PlayerMedia({
         instance.loadSource(source.url); instance.attachMedia(v)
       } else if (source.format === 'mp4' || v.canPlayType('application/vnd.apple.mpegurl')) v.src = source.url
       else fail()
-      startup.setEnabled(playRequested.current)
+      startup.setEnabled(playRequested.current && !playbackBlocked())
       // A source can die in the middle of an episode without ever reporting an error.
       const watchdog = setInterval(() => {
         const now = Date.now()
@@ -1346,12 +1369,12 @@ function PlayerMedia({
     <header className="player__top" inert={hideControls} onPointerDown={mobile ? wake : undefined}>
       <IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen && embedded ? t.player.exitFullscreen : t.action.back} shortcut={mobileFullscreen ? undefined : 'Esc'} onClick={leave} />
       <div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}</div>
-      {cast?.kind === 'dlna' && currentMedia && <DlnaCasting key={`${episode}:${currentMedia.url}`} bridge={cast} media={currentMedia} video={video} player={root} enabled={ready && !error} title={[item.title, episodeHeading(item, episode)].filter(Boolean).join(' · ')} notify={notify}
+      {cast?.kind === 'dlna' && currentMedia && <DlnaCasting key={`${episode}:${currentMedia.url}`} bridge={cast} media={currentMedia} video={video} player={root} enabled={ready && !error} blocked={blocked} title={[item.title, episodeHeading(item, episode)].filter(Boolean).join(' · ')} notify={notify}
         onConnecting={value => { dlnaConnecting.current = value }} onStart={startCast} onPosition={value => {
           dlnaPosition.current = value
           if (Date.now() - savingAt.current >= HISTORY_SAVE_SECONDS * 1000) void save()
         }} onEnd={endCast} />}
-      {cast?.kind === 'airplay' && currentMedia && <AirPlayCasting key={`${episode}:${currentMedia.url}`} bridge={cast} media={currentMedia} video={video} player={root} enabled={ready && !error && Boolean(changeAirPlayAddress.current)} notify={notify}
+      {cast?.kind === 'airplay' && currentMedia && <AirPlayCasting key={`${episode}:${currentMedia.url}`} bridge={cast} media={currentMedia} video={video} player={root} enabled={ready && !error && Boolean(changeAirPlayAddress.current)} blocked={blocked} notify={notify}
         position={time.position} duration={time.duration} paused={paused} failed={airPlayFailed || Boolean(error)}
         onActive={setCasting} onUrl={(source, url) => changeAirPlayAddress.current?.(source, url) ?? false}
         onToggle={play} onSeek={seekTo} />}

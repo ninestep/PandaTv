@@ -70,7 +70,10 @@ class MainActivity : Activity() {
         val updatesDir = File(cacheDir, "updates")
         val versionName = readAppVersion()
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-        val updater = MobileUpdater(updatesDir = updatesDir, appVersion = versionName)
+        // 普通版的更新源不提供 Kids 安装包。
+        val updater = if (packageName == "app.panda.mobile") {
+            MobileUpdater(updatesDir = updatesDir, appVersion = versionName)
+        } else null
         mobileUpdater = updater
         val server = LocalProxyServer(
             staticAssetProvider = { relPath -> readWebAsset(relPath) },

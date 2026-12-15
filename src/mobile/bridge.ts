@@ -4,11 +4,11 @@ import type { CustomRoutes } from '../shared/custom-routes'
 import { MobileDoubanService } from './douban'
 import { loadNativeConfig, nativeAction } from './native-bridge'
 import type { MobilePlaybackService } from './playback'
-import { createMobileUpdater } from './updates'
+import type { KidsController } from './kids/controller'
 import { mobileUserStore } from './user-store'
 import { playbackMetrics } from '../shared/playback-metrics'
 
-export async function installMobileBridge(): Promise<PandaBridge> {
+export async function installMobileBridge(kids: KidsController): Promise<PandaBridge> {
   const cfg = await loadNativeConfig()
   const douban = new MobileDoubanService()
   let routesFlight: Promise<CustomRoutes> | undefined
@@ -30,7 +30,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   const withPlayback = <T>(call: (playback: MobilePlaybackService) => Promise<T>) => getPlayback().then(call)
   let danmu: Promise<InstanceType<typeof import('../main/danmu/service').DanmuService>> | undefined
   const danmuStarts = new Map<string, symbol>()
-  const updater = createMobileUpdater()
+  const noUpdate = async (): Promise<never> => { throw new Error('儿童版请使用专用安装包更新') }
 
   const windowListeners = new Set<(state: WindowState) => void>()
   const noticeListeners = new Set<(notice: AppNotice) => void>()
@@ -63,6 +63,10 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   }
 
   const bridge: PandaBridge = {
+    kids: {
+      subscribe: kids.subscribe, enabled: kids.enabled, blocked: kids.blocked,
+      watching: kids.watching, settings: kids.settings,
+    },
     cast: mobileCast(cfg),
     routes: {
       get: () => withRoutes(routes => routes.get()),
@@ -186,18 +190,14 @@ export async function installMobileBridge(): Promise<PandaBridge> {
     app: {
       platform: cfg.platform,
       info: async () => ({ version: cfg.version, platform: cfg.platform, arch: cfg.arch }),
-      checkUpdate: () => updater.checkUpdate(),
-      downloadUpdate: () => updater.downloadUpdate(progress => {
-        for (const listener of progressListeners) listener(progress)
-      }),
-      installUpdate: () => updater.installUpdate(notice => {
-        for (const listener of noticeListeners) listener(notice)
-      }),
+      checkUpdate: async () => ({ status: 'unpublished' }),
+      downloadUpdate: noUpdate,
+      installUpdate: noUpdate,
       onUpdateProgress: listener => {
         progressListeners.add(listener)
         return () => { progressListeners.delete(listener) }
       },
-      openReleases: () => updater.openReleases(),
+      openReleases: noUpdate,
       subscribe: listener => {
         noticeListeners.add(listener)
         return () => { noticeListeners.delete(listener) }

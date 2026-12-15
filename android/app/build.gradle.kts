@@ -56,7 +56,7 @@ android {
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
-        applicationId = "app.panda.mobile"
+        applicationId = "app.panda.mobile.kids"
         minSdk = 24
         targetSdk = 34
         versionCode = (androidVersion["versionCode"] as Number).toInt()

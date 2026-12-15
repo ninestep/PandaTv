@@ -195,6 +195,46 @@ final class PandaShellTests: XCTestCase {
     XCTAssertEqual(resp.statusCode, 401)
   }
 
+  func testKidsSpeechRoutesRequireAuthorizationAndRejectMalformedRequests() throws {
+    for action in ["synthesize", "upload"] {
+      var request = URLRequest(url: try XCTUnwrap(URL(string: "\(server.origin)/__panda/kids/\(action)")))
+      request.httpMethod = "POST"
+      request.httpBody = Data("{}".utf8)
+      XCTAssertEqual(try syncRequest(request).1.statusCode, 401)
+      request.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
+      XCTAssertEqual(try syncRequest(request).1.statusCode, 400)
+    }
+  }
+
+  func testKidsSpeechEscapesTextAndValidatesFrames() throws {
+    let input = KidsSpeech.Input(text: "A&B <voice>", voice: "en-US-JennyNeural", rate: -20, pitch: 1, edge: [:])
+    let xml = try input.ssml()
+    XCTAssertTrue(xml.contains("A&amp;B &lt;voice&gt;"))
+    XCTAssertTrue(xml.contains("pitch='+1Hz' rate='-20%'"))
+    XCTAssertThrowsError(try KidsSpeech.Input(text: "字", voice: "bad'", rate: 0, pitch: 0, edge: [:]).ssml())
+    var audio = Data()
+    let headers = Data("Path:audio\r\nContent-Type:audio/mpeg\r\n".utf8)
+    let frame = Data([0, UInt8(headers.count)]) + headers + Data([255, 250])
+    try KidsSpeech.append(frame, to: &audio)
+    XCTAssertThrowsError(try KidsSpeech.append(Data([255, 255]), to: &audio))
+    XCTAssertEqual(audio, Data([255, 250]))
+  }
+
+  func testKidsUploadScopesAuthorizationAndPreservesAudio() throws {
+    var headers = ["x-kids-url": "https://example.com/api/device/tasks/task-a/speech", "x-kids-token": "device",
+                   "x-kids-issue": "issue-a", "x-kids-lease": "lease-a", "x-panda-token": testKey]
+    let audio = Data([255, 250, 0, 1])
+    let request = try KidsSpeech.uploadRequest(headers: headers, audio: audio)
+    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer device")
+    XCTAssertNil(request.value(forHTTPHeaderField: "X-Panda-Token"))
+    let body = try XCTUnwrap(request.httpBody)
+    XCTAssertNotNil(body.range(of: audio))
+    XCTAssertNotNil(body.range(of: Data("name=\"issue_id\"\r\n\r\nissue-a".utf8)))
+    XCTAssertNotNil(body.range(of: Data("name=\"lease\"\r\n\r\nlease-a".utf8)))
+    headers["x-kids-url"] = "https://example.com/api/device/tasks/task-a/override"
+    XCTAssertThrowsError(try KidsSpeech.uploadRequest(headers: headers, audio: audio))
+  }
+
   func testStorageRoundTripAndInvalidKeyRejection() throws {
     let payload = Data("{\"favorites\":[\"db-1292052\"]}".utf8)
     var getReq = URLRequest(url: URL(string: "\(server.origin)/__panda/storage/user-state")!)

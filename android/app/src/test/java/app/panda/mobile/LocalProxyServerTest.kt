@@ -1,5 +1,6 @@
 package app.panda.mobile
 
+import com.sun.net.httpserver.HttpServer
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -14,6 +15,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
@@ -48,6 +50,62 @@ class LocalProxyServerTest {
     fun tearDown() {
         server.stop()
         tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun kidsSpeechRequiresSessionAndLimitsPayloads() {
+        for (path in listOf("/__panda/kids/synthesize", "/__panda/kids/upload")) {
+            assertEquals(401, request("POST", path, body = "abc").first)
+            assertEquals(401, request("POST", path, "wrong", "abc").first)
+        }
+        assertEquals(400, request("POST", "/__panda/kids/synthesize", testKey, "x".repeat(16_385)).first)
+        assertEquals(400, request("POST", "/__panda/kids/upload", testKey, "abc").first)
+    }
+
+    @Test
+    fun kidsSpeechWrapsAudioAndNeverFollowsRedirects() {
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val destination = "http://127.0.0.1:${upstream.address.port}/api/device/tasks/calendar/speech"
+        val recorded = java.util.concurrent.LinkedBlockingQueue<String>()
+        val sample = byteArrayOf(0xff.toByte(), 0xfb.toByte(), 0x00, 0x07)
+        upstream.createContext("/") { exchange ->
+            val auth = exchange.requestHeaders.getFirst("Authorization")
+            val content = exchange.requestBody.readBytes().toString(Charsets.ISO_8859_1)
+            recorded.add("$auth\n$content")
+            val redirect = exchange.requestURI.path.contains("redirect")
+            if (redirect) exchange.responseHeaders.add("Location", destination)
+            exchange.sendResponseHeaders(if (redirect) 307 else 204, -1)
+            exchange.close()
+        }
+        upstream.start()
+        fun upload(url: String): Int {
+            val connection = URL("${server.origin}/__panda/kids/upload").openConnection() as HttpURLConnection
+            connection.instanceFollowRedirects = false
+            connection.doOutput = true
+            connection.setRequestProperty("X-Panda-Token", testKey)
+            connection.setRequestProperty("X-Kids-Url", url)
+            connection.setRequestProperty("X-Kids-Token", "paired-token")
+            connection.setRequestProperty("X-Kids-Issue", "current-issue")
+            connection.setRequestProperty("X-Kids-Lease", "speech-lease")
+            connection.outputStream.use { it.write(sample) }
+            return connection.responseCode.also { connection.disconnect() }
+        }
+        try {
+            assertEquals(400, upload("$destination/fail"))
+            assertEquals(204, upload(destination))
+            val data = recorded.remove()
+            assertTrue(data.startsWith("Bearer paired-token\n"))
+            fun field(name: String) = data.substringAfter("name=\"$name\"", "")
+                .substringAfter("\r\n\r\n").substringBefore("\r\n")
+            assertEquals("current-issue", field("issue_id"))
+            assertEquals("speech-lease", field("lease"))
+            assertTrue(data.contains("name=\"file\"; filename=\"speech.mp3\""))
+            assertTrue(data.contains(sample.toString(Charsets.ISO_8859_1)))
+            assertEquals(307, upload(destination.replace("calendar", "redirect")))
+            assertEquals(1, recorded.size)
+        } finally {
+            upstream.stop(0)
+        }
     }
 
     @Test

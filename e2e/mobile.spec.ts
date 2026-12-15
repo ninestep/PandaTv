@@ -1117,6 +1117,131 @@ const openSettings = async (page: Page) => {
   await expectSettingsReady(page)
 }
 
+const quizDevice = { baseUrl: 'https://quiz.fixture.example.org', token: 'fixture-device', account: 'parent' }
+const tiles = (letters: string) => Array.from(letters, (value, i) => ({ id: String(i), type: 'text', value }))
+
+test('mobile Kids pairs with a question bank, pauses playback and resumes after a correct answer', async ({ page, browserName }) => {
+  test.setTimeout(45_000)
+  const host = await videoHost(readFileSync(join('e2e', 'fixtures', 'alignment.mp4')))
+  page.once('close', host.close)
+  const { sources, files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  sources.splice(1)
+  await page.route(`${host.origin}/__panda/seg/test-token?*`, route => route.continue())
+  const task = { id: 'book', status: 'pending' }
+  const question = { kind: 'english', stem: 'Good morning!', explanation: '早上好', countdown_seconds: 30, options: [] }
+  const issue = { id: 'word', question }
+  const submissions: string[][] = []
+  let reads = 0
+  await page.route(host.origin + '/__panda/fetch', async route => {
+    const { url, headers, body, followRedirects } = route.request().postDataJSON()
+    if (!url.startsWith(quizDevice.baseUrl + '/api/device/')) return route.fallback()
+    expect(followRedirects).toBe(false)
+    const data = JSON.parse(body)
+    const path = new URL(url).pathname
+    if (path === '/api/device/pairings') {
+      return route.fulfill({ status: 201, json: { id: 'pair', code: 'ABCDEF012345', poll_token: 'fixture-pairing-poll',
+        expires_at: Math.floor(Date.now() / 1000) + 600 } })
+    }
+    if (path === '/api/device/pairings/pair/poll') {
+      expect(data.poll_token).toBe('fixture-pairing-poll')
+      return route.fulfill({ json: { status: 'paired', token: quizDevice.token, account: quizDevice.account, device_id: 'phone' } })
+    }
+    expect(headers.Authorization).toBe('Bearer ' + quizDevice.token)
+    if (path === '/api/device/tasks') {
+      expect(data.event_id).toBe(JSON.parse(files.get('kids-state')!).eventId)
+      return route.fulfill({ json: { ...task, issue } })
+    }
+    expect(data.issue_id).toBe(issue.id)
+    if (path.endsWith('/speech/claim')) {
+      reads++
+      return route.fulfill({ json: { status: 'waiting', key: 'a'.repeat(64) } })
+    }
+    if (path.endsWith('/recall')) return route.fulfill({ json: { ...task, issue: { ...issue, remaining_ms: 30_000,
+      question: { ...question, stem: '___ morning!', blank_length: 4, columns: 4, options: tiles('ghosdkma') } } } })
+    if (path.endsWith('/answers')) {
+      submissions.push(data.selected_ids)
+      return route.fulfill({ json: { correct: true, task: { ...task, status: 'passed' } } })
+    }
+    return route.fulfill({ status: 404 })
+  })
+
+  await page.goto(host.origin + '/#/settings')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('儿童答题').tap()
+  const pin = String(Date.now()).slice(-6)
+  await page.locator('input').and(page.getByLabel('设置家长密码', { exact: true })).fill(pin)
+  await page.getByLabel('确认家长密码').fill(pin)
+  await button('设置并进入').tap()
+  const mode = page.getByRole('switch', { name: '儿童模式' })
+  await expect(mode).toBeDisabled()
+  await page.getByLabel('题库服务地址').fill(quizDevice.baseUrl)
+  await button('获取配对码').tap()
+  await expect(page.getByText('ABCDEF012345')).toBeVisible()
+  await expect(page.getByText('题库已配对')).toBeVisible()
+  await mode.tap()
+  await page.getByLabel('出题间隔（秒）').fill('10')
+  await button('保存设置').tap()
+  await expect(page.getByText('设置已保存')).toBeVisible()
+  await button('关闭').tap()
+  await openInlinePlayer(page, host.origin)
+  const video = page.locator('.player__video')
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThanOrEqual(2)
+  if (await video.evaluate((v: HTMLVideoElement) => v.paused)) await page.locator('.player__bigplay').tap()
+  await expect(page.getByText('Good morning!')).toBeVisible({ timeout: 16_000 })
+  await expect(video).toHaveJSProperty('paused', true)
+  const pausedAt = await video.evaluate((v: HTMLVideoElement) => v.currentTime)
+  expect(pausedAt).toBeGreaterThan(8)
+  await expect.poll(() => reads).toBeGreaterThan(0)
+  expect(await page.evaluate(() => window.__pandaHandleBack?.())).toBe('handled')
+  await button('记住了').tap()
+  await expect(button('确认答案')).toBeDisabled()
+  for (const key of ['g', 'h', '删除', 'o', 'o', 'd']) await button(key).tap()
+  await expect(page.locator('.kq-blank')).toHaveText('good')
+  await button('确认答案').tap()
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(pausedAt + 0.25)
+  expect(submissions).toEqual([['0', '2', '2', '4']])
+  expect(JSON.parse(files.get('kids-state')!).eventId).toBeUndefined()
+})
+
+test('tablet Kids restores selected characters and submits the partial answer when time runs out', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 820, height: 1180 })
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ipados' : 'android')
+  files.set('kids-state', JSON.stringify({ config: { enabled: true, intervalSeconds: 60, device: quizDevice },
+    watchedMs: 60_000, eventId: 'pending' }))
+  const task = { id: 'poetry', status: 'pending' }
+  const submissions: string[][] = []
+  let remaining = 30_000
+  await page.route(origin + '/__panda/fetch', async route => {
+    const { url, body } = route.request().postDataJSON()
+    if (url === quizDevice.baseUrl + '/api/device/tasks') {
+      expect(JSON.parse(body).event_id).toBe('pending')
+      return route.fulfill({ json: { ...task, issue: { id: 'poem', remaining_ms: remaining, question: {
+        kind: 'poem', explanation: '悯农', stem: '___，汗滴禾下土。', blank_length: 5, columns: 3,
+        options: tiles('春锄日当禾午雪田月'), countdown_seconds: 30,
+      } } } })
+    }
+    if (url === quizDevice.baseUrl + '/api/device/tasks/poetry/answers') {
+      submissions.push(JSON.parse(body).selected_ids)
+      const question = { kind: 'single', stem: '<p>哪一个是数字？</p>', options: tiles('1A') }
+      return route.fulfill({ json: { correct: false, task: { ...task, issue: { id: 'other', question } } } })
+    }
+    return route.fallback()
+  })
+  await page.goto(origin + '/#/')
+  await page.getByRole('button', { name: '锄' }).tap()
+  await page.getByRole('button', { name: '禾' }).tap()
+  await page.setViewportSize({ width: 1180, height: 820 })
+  await expect(page.locator('.kq-blank')).toHaveText('锄禾')
+  await expect.poll(() => JSON.parse(files.get('kids-selection') ?? '{}').ids).toEqual(['1', '4'])
+  remaining = 2000
+  await page.reload()
+  await expect(page.locator('.kq-blank')).toHaveText('锄禾')
+  await expect(page.getByRole('timer')).toHaveText(/[12] 秒/)
+  await expect(page.getByText('哪一个是数字？')).toBeVisible()
+  expect(submissions).toEqual([['1', '4']])
+  expect(JSON.parse(files.get('kids-state')!).eventId).toBe('pending')
+})
+
 test('a new install reads the bundled source manifest during a CDN outage', async ({ page, browserName }) => {
   const { failures, files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
   failures.sourceManifest = true

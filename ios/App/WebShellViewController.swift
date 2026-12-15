@@ -74,7 +74,8 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     let config = WKWebViewConfiguration()
     config.allowsInlineMediaPlayback = true
     config.mediaTypesRequiringUserActionForPlayback = []
-    config.allowsPictureInPictureMediaPlayback = true
+    // 画中画可在答题界面之外控制播放。
+    config.allowsPictureInPictureMediaPlayback = false
     config.allowsAirPlayForMediaPlayback = true
     configureWebView(config)
 
@@ -89,7 +90,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
        let jsonText = String(data: jsonData, encoding: .utf8)
     {
       let script = WKUserScript(
-        source: "window.__PANDA_NATIVE__ = \(jsonText);",
+        source: "if (location.origin === '\(server.origin)' && location.pathname === '/index.html') { window.__PANDA_NATIVE__ = \(jsonText); }",
         injectionTime: .atDocumentStart,
         forMainFrameOnly: true
       )
@@ -171,7 +172,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
 
   private func showBootError(_ message: String) {
     if let existing = bootErrorLabel {
-      existing.text = "Panda 启动失败：\(message)"
+      existing.text = "PandaTV Kids 启动失败：\(message)"
       view.bringSubviewToFront(existing)
       return
     }
@@ -181,7 +182,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     label.font = .systemFont(ofSize: 15)
     label.numberOfLines = 0
     label.textAlignment = .center
-    label.text = "Panda 启动失败：\(message)"
+    label.text = "PandaTV Kids 启动失败：\(message)"
     view.addSubview(label)
     bootErrorLabel = label
     NSLayoutConstraint.activate([

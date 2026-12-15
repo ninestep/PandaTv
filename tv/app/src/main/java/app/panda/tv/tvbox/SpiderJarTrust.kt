@@ -12,7 +12,9 @@ import java.util.zip.ZipFile
 
 data class SpiderJarSpec(val url: String, val md5: String)
 
-internal class PluginApprovalRequired : IOException(app.panda.tv.model.Copy.Extra.PLUGIN_APPROVAL)
+internal const val PLUGIN_APPROVAL_MESSAGE = "部分片源需要授权。请在手机管理中打开线路详情，确认可信的 TVBox 插件后重试。"
+
+internal class PluginApprovalRequired : IOException(PLUGIN_APPROVAL_MESSAGE)
 
 internal fun TvBoxConfig.jarFor(site: TvBoxSite): SpiderJarSpec? {
     if (site.type != 3 || site.isJavaScript()) return null

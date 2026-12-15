@@ -16,7 +16,7 @@ function showBootError(error: unknown) {
   panel.className = 'mobile-boot'
   panel.setAttribute('role', 'alert')
   const title = document.createElement('h1')
-  title.textContent = 'Panda 启动失败'
+  title.textContent = 'PandaTV Kids 启动失败'
   const message = document.createElement('p')
   message.textContent = '应用界面未能加载，请重试。'
   const detail = document.createElement('p')
@@ -31,14 +31,17 @@ function showBootError(error: unknown) {
 
 async function boot() {
   // Keep initialization failures inside this promise, including failed module evaluation.
-  const [{ StrictMode, createElement }, { createRoot }, { App }, { installMobileBridge }] = await Promise.all([
+  const [{ StrictMode, createElement }, { createRoot }, { App }, { installMobileBridge }, { createKidsController }, { KidsLayer }, { loadNativeConfig }] = await Promise.all([
     import('react'), import('react-dom/client'), import('../renderer/App'), import('./bridge'),
+    import('./kids/controller'), import('./kids/KidsLayer'), import('./native-bridge'),
   ])
-  await installMobileBridge()
+  await loadNativeConfig()
+  const kids = await createKidsController()
+  await installMobileBridge(kids)
   root = createRoot(document.getElementById('root')!, {
     onUncaughtError: error => { queueMicrotask(() => showBootError(error)) },
   })
-  root.render(createElement(StrictMode, null, createElement(App)))
+  root.render(createElement(StrictMode, null, createElement(App), createElement(KidsLayer, { kids })))
 }
 
 void boot().catch(showBootError)
