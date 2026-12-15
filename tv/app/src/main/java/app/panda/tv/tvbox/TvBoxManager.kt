@@ -146,7 +146,10 @@ class TvBoxManager(
         onSearchPushed = { query ->
             onRemoteEvent?.invoke(TvBoxRemoteEvent.SearchPushed(query))
         },
-        onSaveRoute = { id, name, url, raw -> importRouteBlocking(name, url, raw, id, activate = false) },
+        onSaveRoute = { id, name, url, raw ->
+            val isNew = id == null && (url.isBlank() || routeStore.get().routes.none { it.url == url.trim() })
+            importRouteBlocking(name, url, raw, id, activate = isNew, deferLives = true)
+        },
         onBuiltInSources = builtInSourceNames,
         onRouteDetail = { id ->
             val route = routeStore.get().routes.firstOrNull { it.id == id } ?: error("线路已删除")
@@ -160,7 +163,8 @@ class TvBoxManager(
             selectStoredRoute(id, url, activate = false)
             try {
                 val route = routeStore.get().routes.firstOrNull { it.id == id } ?: error("线路已删除")
-                importWithRouteLives(route, loadRouteConfig(route)).warning
+                syncRouteLivesAsync(route, loadRouteConfig(route))
+                null
             } finally {
                 invalidateConfiguration()
             }
@@ -250,7 +254,17 @@ class TvBoxManager(
     suspend fun importLive(name: String, url: String, rawText: String? = null, editingId: String? = null): LiveSourceEntry =
         withContext(Dispatchers.IO) { importLiveBlocking(name, url, rawText, editingId) }
 
-    fun importRouteBlocking(name: String, url: String, rawJson: String? = null, editingId: String? = null, activate: Boolean = true): TvBoxImportResult {
+    fun importRouteBlocking(
+        name: String, url: String, rawJson: String? = null, editingId: String? = null,
+        activate: Boolean = true, deferLives: Boolean = false,
+    ): TvBoxImportResult {
+        fun finishRoute(saved: TvBoxRouteEntry, config: TvBoxConfig): TvBoxImportResult {
+            runtime.activateConfig(config.forRoute(saved))
+            if (!deferLives || config.lives.isEmpty()) return importWithRouteLives(saved, config)
+            // 点播和插件确认不应等待全部直播列表下载完毕。
+            syncRouteLivesAsync(saved, config)
+            return TvBoxImportResult(route = saved)
+        }
         val addresses = if (rawJson.isNullOrBlank()) TvBoxVodImport.addresses(url) else emptyList()
         if (addresses.size > 1) return importVodRoutes(name, url.trim(), addresses, editingId, activate)
         val address = addresses.singleOrNull() ?: url
@@ -323,12 +337,9 @@ class TvBoxManager(
                     activate = activate,
                     routeId = editingId,
                 )
-                firstConfig?.let { config ->
-                    runtime.activateConfig(config.forRoute(saved))
-                    importWithRouteLives(saved, config)
-                } ?: run {
+                firstConfig?.let { config -> finishRoute(saved, config) } ?: run {
                     discardInactiveConfig(saved)
-                    TvBoxImportResult(route = saved)
+                    TvBoxImportResult(route = saved, warning = "当前子仓未能加载点播配置，请检查地址或切换子仓。")
                 }
             }
             is ParsedTvBoxPayload.SingleConfig -> {
@@ -351,8 +362,7 @@ class TvBoxManager(
                         activate = activate,
                         routeId = editingId,
                     )
-                    runtime.activateConfig(parsed.config.forRoute(saved))
-                    importWithRouteLives(saved, parsed.config)
+                    finishRoute(saved, parsed.config)
                 }
             }
         }
@@ -498,6 +508,9 @@ class TvBoxManager(
         }
         return try {
             val playlist = buildFromLiveSpecsBlocking(config.lives, config.sourceUrl, depth = 0)
+            // 后台下载期间用户可能已经删除、编辑线路或切换子仓。
+            val current = routeStore.get().routes.firstOrNull { it.id == route.id } ?: return null
+            if (current.updatedAt != route.updatedAt || current.effectiveUrl() != route.effectiveUrl()) return null
             val source = liveStore.upsertSource(
                 name = route.name,
                 url = route.effectiveUrl(),
@@ -684,7 +697,8 @@ class TvBoxManager(
 
     fun refreshRouteBlocking(routeId: String): TvBoxImportResult {
         val route = routeStore.get().routes.firstOrNull { it.id == routeId } ?: error("线路已删除")
-        return importRouteBlocking(route.name, route.url, if (route.url.isBlank()) route.rawJson else null, route.id, activate = false)
+        return importRouteBlocking(route.name, route.url, if (route.url.isBlank()) route.rawJson else null,
+            route.id, activate = false, deferLives = true)
     }
 
     private fun readRoute(route: TvBoxRouteEntry, refresh: Boolean = true): ParsedTvBoxPayload {

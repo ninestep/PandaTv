@@ -40,7 +40,8 @@ class SpiderJarTrustTest {
         val cache = File(temp.root, "jars")
         var download = jar
         val trust = SpiderJarTrust(approvals, cache) { download }
-        assertThrows(java.io.IOException::class.java) { trust.authorizedJar("route-a", spec) }
+        val missing = assertThrows(PluginApprovalRequired::class.java) { trust.authorizedJar("route-a", spec) }
+        assertEquals(app.panda.tv.model.Copy.Extra.PLUGIN_APPROVAL, app.panda.tv.model.Copy.errorText(missing))
         val review = trust.review("route-a", spec)
         assertEquals(hash(jar), review.sha256)
         assertNull(trust.current("route-a", spec))

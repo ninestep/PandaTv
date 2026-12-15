@@ -135,7 +135,7 @@ internal class TvBoxSpiderRuntime(
     private fun approvedPlugin(site: TvBoxSite): String {
         val config = configFor(site)
         val jar = config.jarFor(site) ?: throw IOException("该线路未配置可用的 Spider JAR")
-        return trust.current(config.pluginScope, jar)?.sha256 ?: throw IOException("请在线路页确认 TVBox 插件")
+        return trust.current(config.pluginScope, jar)?.sha256 ?: throw PluginApprovalRequired()
     }
 
     fun pluginSpecs(config: TvBoxConfig): List<SpiderJarSpec> = (config.sites.mapNotNull { config.jarFor(it) } +

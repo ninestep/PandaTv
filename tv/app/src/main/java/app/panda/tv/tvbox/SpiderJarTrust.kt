@@ -12,6 +12,8 @@ import java.util.zip.ZipFile
 
 data class SpiderJarSpec(val url: String, val md5: String)
 
+internal class PluginApprovalRequired : IOException(app.panda.tv.model.Copy.Extra.PLUGIN_APPROVAL)
+
 internal fun TvBoxConfig.jarFor(site: TvBoxSite): SpiderJarSpec? {
     if (site.type != 3 || site.isJavaScript()) return null
     val (url, md5) = if (site.jar.isBlank()) spider to spiderMd5 else TvBoxConfigParser.splitSpider(site.jar, sourceUrl)
@@ -67,7 +69,7 @@ internal class SpiderJarTrust(
     }
 
     fun authorizedJar(route: String, spec: SpiderJarSpec): AuthorizedJar {
-        val approval = current(route, spec) ?: throw IOException("请在线路页确认 TVBox 插件")
+        val approval = current(route, spec) ?: throw PluginApprovalRequired()
         val jar = jarFile(approval.sha256)
         if (!isVerified(jar, approval.sha256)) {
             val payload = validatedPayload(spec)

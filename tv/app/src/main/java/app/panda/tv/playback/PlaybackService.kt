@@ -16,6 +16,7 @@ import app.panda.tv.net.PublicNetwork
 import app.panda.tv.state.SourceHealthStore
 import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.tvbox.CustomRouteResolver
+import app.panda.tv.tvbox.PluginApprovalRequired
 import app.panda.tv.tvbox.TvBoxSite
 import app.panda.tv.tvbox.TvBoxSpiderRuntime
 import app.panda.tv.tvbox.TvBoxVod
@@ -1829,8 +1830,9 @@ class PlaybackService(
             val custom = async { runCatching { searchCustomRouteCandidates(resolver, item, hints) { publish(1, it) } } }
             val results = listOf(builtIn.await(), custom.await())
             currentCoroutineContext().ensureActive()
-            if (results.all { it.isFailure }) throw results.first().exceptionOrNull()!!
             val items = PlaybackMatchers.rank(results.flatMap { it.getOrDefault(emptyList()) })
+            if (items.isEmpty()) results.last().exceptionOrNull()?.let { if (it is PluginApprovalRequired) throw it }
+            if (results.all { it.isFailure }) throw results.first().exceptionOrNull()!!
             val error = results.first().exceptionOrNull() as? DefaultSourcesUnavailable
             if (error != null && items.isEmpty()) throw error
             CandidateSearch(items, error)
@@ -2040,6 +2042,9 @@ class PlaybackService(
         if (head != null) early(PlaybackMatchers.rank(head))
         val results = jobs.map { it.await() }
         val found = results.flatMap { it.getOrElse { emptyList() } }
+        if (found.isEmpty() && results.any { it.exceptionOrNull() is PluginApprovalRequired }) {
+            throw PluginApprovalRequired()
+        }
         if (found.isEmpty() && synchronized(lock) { successes == 0 }) {
             throw IllegalStateException(Copy.Extra.UNAVAILABLE)
         }

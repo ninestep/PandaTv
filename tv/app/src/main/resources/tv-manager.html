@@ -273,7 +273,11 @@ async function openDetail(kind, id) {
     if (sheetRevision !== revision) return;
     const entry = data.detail;
     $('sheetTitle').textContent = entry.name;
-    $('sheetBody').append(element('p', entry.enabled ? '已启用' : '已禁用', 'muted'));
+    if (kind === 'route' && !entry.enabled) {
+      $('sheetBody').append(item('线路已停用','启用后才会搜索这条线路',[button('启用',async () => {
+        if (await change('/api/route/enabled',{id,enabled:true},'已启用')) openDetail(kind,id);
+      },'primary')]));
+    } else $('sheetBody').append(element('p', entry.enabled ? '已启用' : '已禁用', 'muted'));
     detail(entry.url ? '地址' : '配置内容', entry.url || entry.rawJson || '');
     if (entry.subRoutes?.length) {
       const label = element('label','子仓');
@@ -286,24 +290,22 @@ async function openDetail(kind, id) {
       }
       select.value = entry.activeSubRouteUrl || entry.subRoutes[0].url;
       select.addEventListener('change', async () => {
-        const previous = entry.activeSubRouteUrl;
-        await change('/api/route/child',{id:entry.id,url:select.value});
-        const saved = statusData.routes.find(route => route.id === entry.id);
-        select.value = saved?.activeSubRouteUrl || previous;
-        entry.activeSubRouteUrl = select.value;
+        if (await change('/api/route/child',{id,url:select.value})) openDetail(kind,id);
+        else select.value = entry.activeSubRouteUrl || entry.subRoutes[0].url;
       });
       $('sheetBody').append(label,select);
+    }
+    if (entry.plugins?.length) $('sheetBody').append(element('div','插件授权','detail-label'));
+    for (const plugin of entry.plugins || []) {
+      const host = new URL(plugin.url).hostname;
+      const state = plugin.approval === null ? '授权后才能使用依赖此插件的片源' : plugin.approval ? '已允许执行和访问网盘' : '已允许执行';
+      $('sheetBody').append(item(host,state,[button(plugin.approval === null ? '授权' : '管理', () => openPlugin(entry,plugin),'quiet')]));
     }
     if (entry.sites?.length) {
       $('sheetBody').append(element('div','片源','detail-label'));
       for (const site of entry.sites) $('sheetBody').append(element('div',site.name,'source'));
     }
-    if (kind === 'live') $('sheetBody').append(element('p',entry.channelCount + ' 个频道 · ' + entry.groupCount + ' 个分组','muted'));
-    for (const plugin of entry.plugins || []) {
-      const host = new URL(plugin.url).hostname;
-      const state = plugin.approval === null ? '待授权' : plugin.approval ? '已允许执行和访问网盘' : '已允许执行';
-      $('sheetBody').append(item(host,state,[button(plugin.approval === null ? '授权' : '管理', () => openPlugin(entry,plugin),'quiet')]));
-    }
+    if (kind === 'live') $('sheetBody').append(element('p',entry.channelCount + ' 个频道，' + entry.groupCount + ' 个分组','muted'));
     $('sheetFooter').append(button('编辑',() => openForm(kind,entry),'primary'));
     if (entry.url) $('sheetFooter').append(button('刷新',async () => {
       if (await change('/api/' + kind + '/refresh',{id:entry.id},'已刷新')) openDetail(kind,entry.id);
@@ -359,7 +361,7 @@ function openForm(kind, entry = {}) {
       const result = await request('/api/' + kind + '/save',{id:entry.id,name:name.value.trim(),url:paste ? '' : value,rawJson:paste ? value : null});
       await loadStatus();
       setBusy(false);
-      if (result.liveId) { switchTab('live'); await openDetail('live',result.liveId); }
+      if (!result.id && result.liveId) { switchTab('live'); await openDetail('live',result.liveId); }
       else await openDetail(kind,result.id);
       toast(result.warning ? '点播线路已保存。' + result.warning : '已保存');
     } catch (error) { showError(error); }

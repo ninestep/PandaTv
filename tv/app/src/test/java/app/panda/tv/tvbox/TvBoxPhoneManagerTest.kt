@@ -183,6 +183,34 @@ class TvBoxPhoneManagerTest {
     }
 
     @Test
+    fun `plugin approval is shown only when no other source can play`() = runBlocking {
+        val builtIn = AtomicBoolean(false)
+        val resolver = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = builtIn.get()
+            override suspend fun loadActiveConfig() = TvBoxConfig("https://example.org/", sites = listOf(
+                TvBoxSite("route:plugin", "插件", 3, "csp_Test"),
+                TvBoxSite("route:empty", "空站点", 1, "https://example.org/vod"),
+            ))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                if (site.type == 3) throw PluginApprovalRequired()
+                return emptyList()
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult = error("Unexpected play")
+        }
+        val playback = PlaybackService(
+            { admissionRules(listOf("builtin")) }, WarmMediaCache(), admissionCatalogue(), customRoutes = resolver,
+        )
+        val error = runCatching { playback.availability(admissionMovie, complete = true) }.exceptionOrNull()
+        assertEquals(Copy.Extra.PLUGIN_APPROVAL, Copy.errorText(error))
+        builtIn.set(true)
+        playback.invalidateCaches()
+        playback.availability(admissionMovie, complete = true)
+        Unit
+    }
+
+    @Test
     fun `phone console saves edits and manages independent route and live switches`() {
         val routesFile = File(tempFolder.root, "routes.json")
         val livesFile = File(tempFolder.root, "lives.json")
