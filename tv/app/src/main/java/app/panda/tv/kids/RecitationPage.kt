@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.CountDownTimer
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.GridLayout
 import android.widget.LinearLayout
@@ -36,6 +37,15 @@ internal class RecitationPage(private val activity: Activity) {
 
     private var speech: RecitationSpeech? = null
     private var timer: CountDownTimer? = null
+
+    // 触屏设备也需要接收遥控焦点。按下时先聚焦，抬起时仍由系统触发一次点击。
+    private fun View.enableMixedInput() {
+        isFocusableInTouchMode = true
+        setOnTouchListener { view, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) view.requestFocus()
+            false
+        }
+    }
 
     fun stopSpeech() { speech?.stop() }
 
@@ -82,9 +92,9 @@ internal class RecitationPage(private val activity: Activity) {
             val feedback = KidsUi.notice(activity, page, "")
             val row = KidsUi.row(activity, page)
             KidsUi.action(activity, row, "重读", false) { reader.speak(stem, english, feedback) }
-                .isFocusableInTouchMode = false
+                .enableMixedInput()
             val ready = KidsUi.action(activity, row, "记住了", true) { begin.run() }
-            ready.isFocusableInTouchMode = false
+            ready.enableMixedInput()
             ready.requestFocus()
             reader.speak(stem, english, feedback)
             return notice
@@ -115,7 +125,7 @@ internal class RecitationPage(private val activity: Activity) {
             val tile = Theme.label(activity, value, 22f, bold = true).apply {
                 this.id = View.generateViewId()
                 gravity = Gravity.CENTER
-                isFocusable = true
+                enableMixedInput()
                 background = Theme.focusBox(activity, Theme.INK_900, Theme.INK_850, radiusDp = 10)
                 Theme.focusScale(this, 1.05f)
                 setOnClickListener {
@@ -136,7 +146,8 @@ internal class RecitationPage(private val activity: Activity) {
             input.delete(SystemClock.elapsedRealtime())
             body.text = input.fill(stem)
         }
-        delete.isFocusableInTouchMode = false
+        delete.enableMixedInput()
+        delete.nextFocusUpId = tiles[tiles.size - columns].id
         tiles.forEachIndexed { i, tile ->
             tile.nextFocusLeftId = tiles[if (i % columns == 0) i else i - 1].id
             tile.nextFocusRightId = tiles[if (i % columns == columns - 1) i else i + 1].id
