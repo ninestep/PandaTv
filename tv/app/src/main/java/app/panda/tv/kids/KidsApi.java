@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
+import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
@@ -66,10 +67,35 @@ public final class KidsApi {
         }
     }
 
-    okhttp3.Call speech(String task, String issue) {
-        HttpUrl url = base.newBuilder().addPathSegments("device/tasks").addPathSegment(task)
-                .addPathSegment("speech").addQueryParameter("issue_id", issue).build();
-        return CLIENT.newCall(requestBuilder(url.toString()).get().build());
+    private HttpUrl speechUrl(String task) {
+        return base.newBuilder().addPathSegments("device/tasks").addPathSegment(task)
+                .addPathSegment("speech").build();
+    }
+
+    JSONObject claimSpeech(String task, JSONObject body) throws IOException {
+        return request("POST", speechUrl(task) + "/claim", body);
+    }
+
+    void failSpeech(String task, JSONObject body) throws IOException {
+        request("POST", speechUrl(task) + "/fail", body);
+    }
+
+    okhttp3.Call speech(String task, String issue, String key) {
+        HttpUrl.Builder url = speechUrl(task).newBuilder().addQueryParameter("issue_id", issue);
+        if (key != null) url.addQueryParameter("key", key);
+        return CLIENT.newCall(requestBuilder(url.build().toString()).get().build());
+    }
+
+    void uploadSpeech(String task, String issue, String lease, byte[] audio) throws IOException {
+        MultipartBody payload = new MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("issue_id", issue)
+                .addFormDataPart("lease", lease)
+                .addFormDataPart("file", "speech.mp3", RequestBody.create(audio, MediaType.get("audio/mpeg")))
+                .build();
+        Request request = requestBuilder(speechUrl(task).toString()).post(payload).build();
+        try (Response result = CLIENT.newCall(request).execute()) {
+            if (!result.isSuccessful()) throw new IOException("朗读素材上传失败（" + result.code() + "）");
+        }
     }
 
     public byte[] image(String path) throws IOException {

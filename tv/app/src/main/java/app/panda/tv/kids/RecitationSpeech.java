@@ -15,6 +15,7 @@ import androidx.media3.datasource.ByteArrayDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 
+import app.panda.tv.PandaTvApp;
 import java.io.IOException;
 import java.util.Locale;
 
@@ -28,11 +29,12 @@ final class RecitationSpeech {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Activity activity;
     private final KidsApi api;
+    private final SpeechAssets assets;
     private final String task, issue, text;
     private final Locale language;
     private final TextView feedback;
     private TextToSpeech engine;
-    private boolean ready, closed, active, useServer;
+    private boolean ready, closed, active, useServer, loading, usingSystem;
     private int sequence;
     private Call download;
     private ExoPlayer player;
@@ -42,6 +44,7 @@ final class RecitationSpeech {
                      boolean english, TextView feedback) {
         this.activity = activity;
         this.api = api;
+        this.assets = new SpeechAssets((PandaTvApp) activity.getApplication(), api, task, issue, text);
         this.task = task;
         this.issue = issue;
         this.text = text;
@@ -50,14 +53,31 @@ final class RecitationSpeech {
     }
 
     void speak() {
-        if (closed || download != null) return;
+        if (closed || loading || download != null) return;
         stop();
         active = true;
+        if (player != null) {
+            player.seekTo(0);
+            player.play();
+            return;
+        }
+        loading = true;
+        notice("正在准备朗读…");
+        assets.load(audio -> {
+            loading = false;
+            if (!active || closed || activity.isFinishing() || activity.isDestroyed()) return;
+            if (audio == null) systemSpeech();
+            else play(audio, true);
+        });
+    }
+
+    private void systemSpeech() {
         feedback.setVisibility(View.GONE);
         if (useServer) {
             serverSpeech();
             return;
         }
+        usingSystem = true;
         main.postDelayed(timeout, 5000);
         if (engine == null) {
             // 无语音服务时，初始化回调可能在构造函数返回前触发。
@@ -72,7 +92,7 @@ final class RecitationSpeech {
         if (closed || useServer) return;
         if (result != TextToSpeech.SUCCESS) {
             useServer = true;
-            if (active) serverSpeech();
+            if (usingSystem) serverSpeech();
             return;
         }
         ready = true;
@@ -89,7 +109,7 @@ final class RecitationSpeech {
                 });
             }
         });
-        if (active) read();
+        if (usingSystem) read();
     }
 
     private void read() {
@@ -102,6 +122,7 @@ final class RecitationSpeech {
     private void serverSpeech() {
         if (!active || closed || activity.isFinishing() || activity.isDestroyed()) return;
         main.removeCallbacks(timeout);
+        usingSystem = false;
         useServer = true;
         if (engine != null) {
             if (ready) engine.stop();
@@ -109,13 +130,8 @@ final class RecitationSpeech {
             engine = null;
             ready = false;
         }
-        if (player != null) {
-            player.seekTo(0);
-            player.play();
-            return;
-        }
         notice("正在加载朗读音频…");
-        download = api.speech(task, issue);
+        download = api.speech(task, issue, null);
         download.enqueue(new Callback() {
             @Override public void onFailure(Call call, IOException error) {
                 main.post(() -> {
@@ -132,7 +148,7 @@ final class RecitationSpeech {
                     main.post(() -> {
                         if (call != download) return;
                         download = null;
-                        play(audio);
+                        play(audio, false);
                     });
                 } catch (IOException error) {
                     onFailure(call, error);
@@ -141,10 +157,21 @@ final class RecitationSpeech {
         });
     }
 
-    private void play(byte[] audio) {
+    private void play(byte[] audio, boolean asset) {
         player = new ExoPlayer.Builder(activity).build();
+        ExoPlayer current = player;
         player.addListener(new Player.Listener() {
-            @Override public void onPlayerError(PlaybackException error) { failed(); }
+            @Override public void onPlayerError(PlaybackException error) {
+                if (current != player) return;
+                if (!asset) {
+                    failed();
+                    return;
+                }
+                assets.discard();
+                player.release();
+                player = null;
+                if (active && !closed) systemSpeech();
+            }
             @Override public void onIsPlayingChanged(boolean playing) {
                 if (playing) feedback.setVisibility(View.GONE);
             }
@@ -169,6 +196,9 @@ final class RecitationSpeech {
 
     void stop() {
         active = false;
+        usingSystem = false;
+        loading = false;
+        assets.detach();
         sequence++;
         main.removeCallbacks(timeout);
         if (ready) engine.stop();
