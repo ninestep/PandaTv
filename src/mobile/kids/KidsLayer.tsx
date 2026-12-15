@@ -44,7 +44,12 @@ export function KidsLayer({ kids }: { kids: KidsController }) {
 
   if (!visible) return null
   return createPortal(<div role="dialog" aria-modal="true" aria-label={eventId ? '儿童答题' : '家长设置'}
-    style={{ position: 'fixed', inset: 0, zIndex: 2147483647, background: 'var(--c-bg)', overflow: 'hidden' }}>
+    style={{
+      position: 'fixed',
+      // 弹层挂在 body 下，无法继承移动端应用容器的安全区。
+      inset: 'var(--android-sat, 0px) var(--android-sar, 0px) var(--android-sab, 0px) var(--android-sal, 0px)',
+      zIndex: 2147483647, background: 'var(--c-bg)', overflow: 'hidden',
+    }}>
     {failure ? <section className="mobile-boot" role="alert">
       <p>无法保存观看进度，请检查设备剩余空间后重试。</p>
       <button onClick={kids.retry}>重试保存</button>
