@@ -8,9 +8,11 @@ import android.speech.tts.UtteranceProgressListener;
 import android.view.View;
 import android.widget.TextView;
 
+import androidx.annotation.OptIn;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.ByteArrayDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
@@ -157,6 +159,7 @@ final class RecitationSpeech {
         });
     }
 
+    @OptIn(markerClass = UnstableApi.class)
     private void play(byte[] audio, boolean asset) {
         player = new ExoPlayer.Builder(activity).build();
         ExoPlayer current = player;
