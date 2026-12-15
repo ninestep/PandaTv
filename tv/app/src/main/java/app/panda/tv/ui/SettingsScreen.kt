@@ -68,7 +68,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         tvBoxValueTv = Theme.label(ctx, "管理", sp = 14f, color = Theme.BAMBOO_400, bold = true)
         firstRow = rowShell("线路与直播", trailing = tvBoxValueTv) { nav.openTvBoxConfig() }
         col.addView(firstRow)
-        col.addView(rowShell("儿童答题", trailing = Theme.label(ctx, "间隔与配对", sp = 14f, color = Theme.BAMBOO_400)) {
+        col.addView(rowShell("儿童答题", trailing = Theme.label(ctx, "扫码管理", sp = 14f, color = Theme.BAMBOO_400)) {
             ctx.startActivity(android.content.Intent(ctx, app.panda.tv.kids.KidsSettingsActivity::class.java))
         })
         cloudValueTv = Theme.label(ctx, "未登录", sp = 14f, color = Theme.PAPER_70, bold = true)

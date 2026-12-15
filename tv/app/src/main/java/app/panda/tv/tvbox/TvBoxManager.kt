@@ -1,6 +1,8 @@
 package app.panda.tv.tvbox
 
 import android.content.Context
+import app.panda.tv.kids.KidsManagement
+import app.panda.tv.kids.ParentAccess
 import android.os.Environment
 import android.util.Log
 import app.panda.tv.model.Json
@@ -94,7 +96,9 @@ class TvBoxManager(
     @Volatile
     var onLiveSourcesChanged: (() -> Unit)? = null
 
+    private val kids = KidsManagement(appContext)
     private val lanServer: TvBoxLanServer = TvBoxLanServer(
+        parentAccess = ParentAccess(File(baseDir, "kids-parent"), kids::handle, kids::closeSession),
         tvBoxStore = routeStore,
         liveStore = liveStore,
         cloudStore = cloudStore,

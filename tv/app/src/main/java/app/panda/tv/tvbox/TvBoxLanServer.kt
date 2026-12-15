@@ -1,6 +1,7 @@
 package app.panda.tv.tvbox
 
 import app.panda.tv.model.Json
+import app.panda.tv.kids.ParentAccess
 import app.panda.tv.storage.writeAtomic
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -60,6 +61,7 @@ class TvBoxLanServer(
     private val elapsedNanos: () -> Long = System::nanoTime,
     private val managementKeyFile: File? = null,
     private val managementPort: Int = MANAGEMENT_PORT,
+    private val parentAccess: ParentAccess? = null,
     private val onSpiderRequest: (String, Map<String, Any?>) -> Map<String, Any?> = { _, _ -> error("TVBox 插件服务不可用") },
     private val onSpiderMedia: (String, String?) -> Array<Any>? = { _, _ -> null },
 ) {
@@ -119,6 +121,7 @@ class TvBoxLanServer(
         }
         management = null
         current?.listener?.close()
+        parentAccess?.reset()
         if (ip == null) return null
 
         val keyFile = requireNotNull(managementKeyFile)
@@ -136,6 +139,7 @@ class TvBoxLanServer(
     fun resetManagementPairing(): ManagementAccess? {
         val token = newManagementKey()
         management = management?.copy(token = token)
+        parentAccess?.reset()
         return startManagement()
     }
 
@@ -171,6 +175,7 @@ class TvBoxLanServer(
 
     @Synchronized
     fun stopManagement() {
+        parentAccess?.reset()
         val current = management
         management = null
         current?.listener?.close()
@@ -273,6 +278,27 @@ class TvBoxLanServer(
 
     private fun dispatch(req: HttpReq, out: OutputStream, rememberPairing: Boolean) {
         when {
+            req.path == "/parent-crypto.js" && req.method == "GET" -> {
+                writeResponse(out, 200, "application/javascript; charset=utf-8", PARENT_CRYPTO, responseHeaders)
+            }
+            req.path.startsWith("/api/kids/") -> {
+                if (!rememberPairing || req.method != "POST" || parentAccess == null) {
+                    writeJson(out, 403, mapOf("ok" to false, "error" to "请扫描电视的手机管理二维码"))
+                    return
+                }
+                try {
+                    require(req.body.size <= 8192) { "请求过长" }
+                    val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                    val result = parentAccess.request(req.path.removePrefix("/api/kids/"), body)
+                    writeJson(out, 200, result + ("ok" to true))
+                } catch (e: ParentAccess.Locked) {
+                    writeJson(out, 403, mapOf("ok" to false, "error" to e.message))
+                } catch (e: IllegalArgumentException) {
+                    writeJson(out, 400, mapOf("ok" to false, "error" to e.message))
+                } catch (e: Exception) {
+                    writeJson(out, 500, mapOf("ok" to false, "error" to "儿童管理暂不可用，请稍后重试"))
+                }
+            }
             req.path.startsWith("/api/spider/media/") && req.method == "GET" -> {
                 val reply = onSpiderMedia(req.path.removePrefix("/api/spider/media/"), req.headers["range"]) ?: error("TVBox 播放地址已过期")
                 val input = reply.getOrNull(2) as? InputStream ?: error("TVBox 媒体为空")
@@ -660,7 +686,7 @@ class TvBoxLanServer(
     private val proxyHopHeaders = setOf("connection", "transfer-encoding", "keep-alive", "proxy-connection", "trailer", "upgrade")
     private val headerName = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
     private val consoleHeaders = responseHeaders + mapOf(
-        "Content-Security-Policy" to "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "Content-Security-Policy" to "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         "Referrer-Policy" to "no-referrer",
         "X-Frame-Options" to "DENY",
     )
@@ -775,6 +801,12 @@ class TvBoxLanServer(
             } catch (_: Exception) {
                 null
             }
+        }
+
+        private val PARENT_CRYPTO by lazy {
+            listOf("/jsencrypt-3.5.4.min.js", "/parent-crypto.js").map { path ->
+                requireNotNull(TvBoxLanServer::class.java.getResourceAsStream(path)).use { it.readBytes() }
+            }.reduce { library, script -> library + "\n;".toByteArray() + script }
         }
 
         private val WEB_CONSOLE_HTML: String by lazy {

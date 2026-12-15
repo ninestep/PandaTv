@@ -22,7 +22,15 @@
   h3{margin:0;font-size:15px;font-weight:600}
   .muted,.meta{color:var(--muted);font-size:13px}
   .connection{font-size:12px;color:var(--muted)}
-  nav{display:flex;gap:12px;margin:24px 0 8px;border-bottom:1px solid var(--line)}
+  nav{display:flex;gap:6px;margin:24px 0 8px;border-bottom:1px solid var(--line)}
+  nav button{white-space:nowrap}
+  #pane-kids fieldset{border:0;padding:0;margin:0;min-width:0}
+  #pane-kids fieldset:disabled{opacity:.6}
+  #kidsCode{color:var(--accent);font-size:26px;letter-spacing:.1em}
+  #kidsIntervalForm{border-bottom:1px solid var(--line);padding-bottom:16px}
+  #kidsPasswordPanel{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
+  #kidsPasswordPanel summary{cursor:pointer}
+  #kidsIntervalForm button{flex-shrink:0}
   nav button{flex:1;padding:12px 0;background:transparent;border-radius:0;color:var(--muted);border-bottom:2px solid transparent}
   nav button[aria-selected="true"]{color:var(--accent);border-bottom-color:var(--accent)}
   .section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 0 8px}
@@ -55,6 +63,7 @@
   .check input{width:20px;min-height:20px;margin:0}
   @media(max-width:360px){.wrap,.sheet{padding-left:16px;padding-right:16px}.item-actions{gap:0}.item-actions button{padding:8px 10px}}
 </style>
+<script src="/parent-crypto.js"></script>
 </head>
 <body>
 <main class="wrap" id="main">
@@ -64,6 +73,7 @@
     <button id="tab-live" role="tab" aria-selected="false" data-tab="live">直播源</button>
     <button id="tab-cloud" role="tab" aria-selected="false" data-tab="cloud">网盘</button>
     <button id="tab-search" role="tab" aria-selected="false" data-tab="search">搜索</button>
+    <button id="tab-kids" role="tab" aria-selected="false" data-tab="kids">儿童管理</button>
   </nav>
   <section id="pane-route" role="tabpanel">
     <div class="section-head"><h3>点播线路</h3><button class="quiet" id="add-route">添加</button></div>
@@ -77,6 +87,54 @@
   <section id="pane-search" role="tabpanel" hidden>
     <form id="search-form"><label for="searchQuery">搜索影片</label><input id="searchQuery" placeholder="片名或演员名" maxlength="160" required>
     <div class="section-head"><button class="primary" type="submit">在电视上搜索</button></div></form>
+  </section>
+  <section id="pane-kids" role="tabpanel" hidden>
+    <div id="kidsLoading" class="empty" role="status">正在连接电视…</div>
+    <button id="kidsRetry" hidden>重试</button>
+    <form id="kidsAuth" autocomplete="off" hidden>
+      <fieldset>
+        <div class="section-head"><h2 id="kidsAuthTitle"></h2></div>
+        <label for="kidsPassword">家长密码（6 位数字）</label>
+        <input id="kidsPassword" type="password" autocomplete="off" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>
+        <div id="kidsConfirmRow">
+          <label for="kidsConfirm">再次输入家长密码</label>
+          <input id="kidsConfirm" type="password" autocomplete="off" inputmode="numeric" pattern="[0-9]{6}" maxlength="6">
+        </div>
+        <div class="section-head"><button id="kidsSubmit" class="primary" type="submit"></button></div>
+      </fieldset>
+    </form>
+    <div id="kidsSettings" hidden>
+      <div class="section-head"><h3>儿童答题</h3><button class="quiet" id="kidsLock">退出管理</button></div>
+      <p id="kidsPending" class="muted" hidden>请先在电视上完成当前题目，再修改设置。</p>
+      <fieldset id="kidsFields">
+        <form id="kidsIntervalForm" autocomplete="off">
+          <label for="kidsInterval">出题间隔（秒）</label>
+          <input id="kidsInterval" type="number" min="10" step="1" inputmode="numeric" required>
+          <div class="section-head"><span class="muted">按实际播放时间累计，最少 10 秒。</span><button class="primary" type="submit">保存间隔</button></div>
+        </form>
+        <form id="kidsPairForm" autocomplete="off">
+          <div class="section-head"><h3>在线题库</h3><span class="muted" id="kidsPairState"></span></div>
+          <label for="kidsUrl">题库服务地址</label>
+          <input id="kidsUrl" type="url" placeholder="https://…" autocapitalize="off" spellcheck="false" required>
+          <div class="section-head"><button id="kidsPair" class="primary" type="submit"></button></div>
+        </form>
+        <div id="kidsPairing" hidden>
+          <div class="section-head"><strong id="kidsCode"></strong><button id="kidsCancel">取消配对</button></div>
+          <p class="muted">请在 10 分钟内打开题库后台的“设备”页面，输入上方配对码。</p>
+        </div>
+        <details id="kidsPasswordPanel">
+          <summary>修改家长密码</summary>
+          <form id="kidsNewPasswordForm" autocomplete="off">
+            <label for="kidsNewPassword">新密码（6 位数字）</label>
+            <input id="kidsNewPassword" type="password" autocomplete="off" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>
+            <label for="kidsNewConfirm">再次输入新密码</label>
+            <input id="kidsNewConfirm" type="password" autocomplete="off" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>
+            <div class="section-head"><button class="primary" type="submit">保存新密码</button></div>
+          </form>
+        </details>
+      </fieldset>
+    </div>
+    <p class="error" id="kidsError" role="alert" hidden></p>
   </section>
 </main>
 <div id="overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
@@ -127,7 +185,7 @@ async function request(path, body) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30000);
   try {
-    const options = {headers:{'X-Panda-Pairing':pairToken},cache:'no-store',redirect:'error',signal:controller.signal};
+    const options = {headers:{'X-Panda-Pairing':pairToken},cache:'no-store',redirect:'error',signal:controller.signal,keepalive:path === '/api/kids/logout'};
     if (body !== undefined) {
       options.method = 'POST';
       options.headers['Content-Type'] = 'application/json';
@@ -171,11 +229,202 @@ async function loadStatus() {
   }
 }
 function switchTab(tab) {
-  for (const name of ['route','live','cloud','search']) {
+  const enteringKids = tab === 'kids' && $('pane-kids').hidden;
+  if (tab !== 'kids' && !$('pane-kids').hidden) closeKids();
+  for (const name of ['route','live','cloud','search','kids']) {
     $('pane-' + name).hidden = tab !== name;
     $('tab-' + name).setAttribute('aria-selected', String(tab === name));
   }
+  if (enteringKids) openKids();
 }
+let kidsSession = null;
+let kidsRevision = 0;
+let kidsIdleTimer, kidsPollTimer;
+function logoutKids(session) {
+  // 页面关闭时尽力通知电视。网络中断时仍由电视端的会话时限兜底。
+  request('/api/kids/logout', {session}).catch(() => toast('已退出本页，电视未确认退出'));
+}
+function closeKids() {
+  clearTimeout(toast.timer);
+  $('toast').hidden = true;
+  $('toast').textContent = '';
+  kidsRevision++;
+  clearTimeout(kidsIdleTimer);
+  clearTimeout(kidsPollTimer);
+  if (kidsSession) logoutKids(kidsSession);
+  kidsSession = null;
+  $('kidsAuth').reset();
+  $('kidsAuth').onsubmit = null;
+  $('kidsIntervalForm').reset();
+  $('kidsPairForm').reset();
+  $('kidsNewPasswordForm').reset();
+  $('kidsPasswordPanel').open = false;
+  $('kidsPairState').textContent = $('kidsCode').textContent = $('kidsError').textContent = '';
+  $('kidsPairing').hidden = $('kidsSettings').hidden = $('kidsAuth').hidden = $('kidsError').hidden = $('kidsRetry').hidden = true;
+}
+function kidsError(error) {
+  $('kidsError').textContent = error.message;
+  $('kidsError').hidden = false;
+}
+function kidsActivity() {
+  clearTimeout(kidsIdleTimer);
+  if (kidsSession) kidsIdleTimer = setTimeout(openKids, 15 * 60 * 1000);
+}
+async function encryptKidsPassword(input, revision) {
+  if (!window.encryptParentPassword) throw new Error('密码组件加载失败，请刷新页面');
+  const {publicKey} = await request('/api/kids/status', {});
+  if (revision === kidsRevision) return window.encryptParentPassword(input.value, publicKey);
+}
+async function openKids() {
+  closeKids();
+  const revision = kidsRevision;
+  $('kidsLoading').hidden = false;
+  try {
+    const {configured} = await request('/api/kids/status', {});
+    if (revision !== kidsRevision) return;
+    const auth = $('kidsAuth');
+    const fields = auth.querySelector('fieldset');
+    const password = $('kidsPassword');
+    const confirm = $('kidsConfirm');
+    $('kidsAuthTitle').textContent = configured ? '请输入家长密码' : '首次使用，请设置家长密码';
+    $('kidsConfirmRow').hidden = configured;
+    confirm.required = !configured;
+    $('kidsSubmit').textContent = configured ? '进入儿童管理' : '设置并进入';
+    fields.disabled = false;
+    auth.hidden = false;
+    auth.onsubmit = async event => {
+      event.preventDefault();
+      if (fields.disabled) return;
+      if (!configured && password.value !== confirm.value) {
+        kidsError(new Error('两次输入的密码不一致'));
+        confirm.select();
+        return;
+      }
+      $('kidsError').hidden = true;
+      fields.disabled = true;
+      try {
+        const encrypted = await encryptKidsPassword(password, revision);
+        if (revision !== kidsRevision) return;
+        auth.reset();
+        const data = await request(configured ? '/api/kids/unlock' : '/api/kids/setup', {password:encrypted});
+        if (revision !== kidsRevision) { logoutKids(data.session); return; }
+        kidsSession = data.session;
+        kidsActivity();
+        auth.hidden = true;
+        $('kidsSettings').hidden = false;
+        $('kidsInterval').value = data.intervalSeconds;
+        $('kidsPending').hidden = !data.pending;
+        $('kidsFields').disabled = data.pending;
+        renderKidsPair(data);
+      } catch (error) {
+        if (revision !== kidsRevision) return;
+        auth.reset();
+        fields.disabled = false;
+        kidsError(error);
+        password.focus();
+      }
+    };
+  } catch (error) {
+    if (revision !== kidsRevision) return;
+    kidsError(error);
+    $('kidsRetry').hidden = false;
+  } finally {
+    if (revision === kidsRevision) $('kidsLoading').hidden = true;
+  }
+}
+function renderKidsPair(data) {
+  $('kidsUrl').value = data.baseUrl || '';
+  $('kidsPairState').textContent = data.paired ? '已配对' : '未配对，使用本地加法题';
+  $('kidsPair').textContent = data.paired ? '重新配对' : '获取配对码';
+  showPairCode('');
+}
+function showPairCode(code) {
+  clearTimeout(kidsPollTimer);
+  $('kidsCode').textContent = code;
+  $('kidsPairing').hidden = !code;
+  $('kidsPair').hidden = $('kidsUrl').readOnly = !!code;
+}
+async function kidsAction(action, body = {}) {
+  const session = kidsSession;
+  if (!session) return;
+  const fields = $('kidsFields');
+  if (action !== 'poll') {
+    if (fields.disabled) return;
+    fields.disabled = true;
+    $('kidsError').hidden = true;
+  }
+  try {
+    if (action === 'password') {
+      body.password = await encryptKidsPassword($('kidsNewPassword'), kidsRevision);
+      if (kidsSession !== session) return;
+      $('kidsNewPasswordForm').reset();
+    }
+    const data = await request('/api/kids/' + action, {...body,session});
+    if (kidsSession === session) return data;
+  } catch (error) {
+    if (kidsSession !== session) return;
+    if (error.status === 403 || error.status === 401) {
+      openKids();
+      toast('请重新验证家长密码');
+    } else {
+      kidsError(error);
+      if (action === 'poll') showPairCode('');
+      if (action === 'password') $('kidsNewPasswordForm').reset();
+    }
+  } finally {
+    if (kidsSession === session && action !== 'poll') fields.disabled = false;
+  }
+}
+async function pollKids() {
+  const data = await kidsAction('poll');
+  if (!data || $('kidsPairing').hidden) return;
+  if (data.waiting) kidsPollTimer = setTimeout(pollKids, 3000);
+  else {
+    renderKidsPair(data);
+    toast('已连接在线题库');
+    if (document.hidden) closeKids();
+  }
+}
+$('kidsRetry').onclick = $('kidsLock').onclick = openKids;
+$('kidsIntervalForm').onsubmit = async event => {
+  event.preventDefault();
+  const data = await kidsAction('save', {intervalSeconds:$('kidsInterval').valueAsNumber});
+  if (data) toast('已保存，每观看 ' + data.intervalSeconds + ' 秒出一道题');
+};
+$('kidsPairForm').onsubmit = async event => {
+  event.preventDefault();
+  if (!$('kidsPairing').hidden) return;
+  const data = await kidsAction('pair', {baseUrl:$('kidsUrl').value.trim()});
+  if (!data) return;
+  showPairCode(data.code);
+  kidsPollTimer = setTimeout(pollKids, 3000);
+};
+$('kidsCancel').onclick = async () => {
+  if (await kidsAction('cancel')) showPairCode('');
+};
+$('kidsNewPasswordForm').onsubmit = async event => {
+  event.preventDefault();
+  if ($('kidsNewPassword').value !== $('kidsNewConfirm').value) {
+    kidsError(new Error('两次输入的新密码不一致'));
+    $('kidsNewConfirm').select();
+    return;
+  }
+  if (await kidsAction('password')) {
+    $('kidsPasswordPanel').open = false;
+    toast('家长密码已更新');
+  }
+};
+$('pane-kids').addEventListener('input', kidsActivity);
+$('pane-kids').addEventListener('click', kidsActivity);
+window.addEventListener('pagehide', closeKids);
+window.addEventListener('pageshow', event => {
+  if (event.persisted && !$('pane-kids').hidden) openKids();
+});
+document.addEventListener('visibilitychange', () => {
+  if ($('pane-kids').hidden || !$('kidsPairing').hidden) return;
+  if (document.hidden) closeKids();
+  else openKids();
+});
 function item(name, meta, actions) {
   const row = element('div', undefined, 'item');
   const info = element('div', undefined, 'item-info');
@@ -437,7 +686,8 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && pairToken && !busy) loadStatus().catch(showError);
 });
 loadStatus().then(() => {
-  if (params.get('cloud')) {
+  if (params.get('kids') === '1') switchTab('kids');
+  else if (params.get('cloud')) {
     switchTab('cloud');
     const account = statusData.clouds.find(item => item.id === params.get('cloud'));
     if (account) openCloud(account);
