@@ -46,10 +46,14 @@ internal object EdgeSpeech {
             .addQueryParameter("ConnectionId", id())
             .addQueryParameter("Sec-MS-GEC", edge.getString("gec"))
             .addQueryParameter("Sec-MS-GEC-Version", edge.getString("version")).build()
-        val request = Request.Builder().url(url)
-            .header("Origin", edge.getString("origin")).header("User-Agent", edge.getString("agent"))
-            .header("Cache-Control", "no-cache").header("Pragma", "no-cache")
-            .header("Accept-Language", "en-US,en;q=0.9").build()
+        val request = try {
+            Request.Builder().url(url)
+                .header("Origin", edge.getString("origin")).header("User-Agent", edge.getString("agent"))
+                .header("Cache-Control", "no-cache").header("Pragma", "no-cache")
+                .header("Accept-Language", "en-US,en;q=0.9").build()
+        } catch (error: IllegalArgumentException) {
+            throw IOException("题库返回的朗读连接参数无效")
+        }
         val timestamp = edge.getString("timestamp")
         val payload = ssml(text, voice, rate, pitch)
         val audio = ByteArrayOutputStream()

@@ -75,7 +75,7 @@ android {
         minSdk = 22
         targetSdk = 34
         versionCode = (tvVersion["versionCode"] as Number).toInt()
-        versionName = (tvVersion["version"] as String) + "-kids.13"
+        versionName = (tvVersion["version"] as String) + "-kids.14"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
